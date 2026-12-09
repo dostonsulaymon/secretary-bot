@@ -1,5 +1,7 @@
+import { db } from "./db";
+
 /**
- * In-memory conversation store.
+ * Conversation store, persisted in SQLite so a restart doesn't wipe every chat's context.
  * Keyed by `${business_connection_id}:${chat_id}`.
  * Roles use Gemini's convention: "user" (incoming) and "model" (our reply).
  */
@@ -11,36 +13,36 @@ export interface Message {
   content: string;
 }
 
-// 20 message *pairs* -> 40 entries.
-const MAX_MESSAGES = 40;
+// The model sees the last 20 message *pairs*; anything older lives on only in the
+// per-contact summary (see profile/memory.ts).
+export const MAX_MESSAGES = 40;
 
-const store = new Map<string, Message[]>();
+const selectRecent = db.prepare(
+  "SELECT role, content FROM (SELECT id, role, content FROM messages WHERE key = ? ORDER BY id DESC LIMIT ?) ORDER BY id",
+);
+const insert = db.prepare("INSERT INTO messages (key, role, content, ts) VALUES (?, ?, ?, ?)");
 
 export function sessionKey(businessConnectionId: string, chatId: number): string {
   return `${businessConnectionId}:${chatId}`;
 }
 
 export function getHistory(key: string): Message[] {
-  return store.get(key) ?? [];
+  const rows = selectRecent.all(key, MAX_MESSAGES) as unknown as Message[];
+  // History handed to the model must start with a user turn.
+  while (rows[0]?.role === "model") rows.shift();
+  return rows;
 }
 
-export function addMessage(key: string, role: Role, content: string): void {
-  const history = store.get(key) ?? [];
-  history.push({ role, content });
-  if (history.length > MAX_MESSAGES) {
-    history.splice(0, history.length - MAX_MESSAGES);
-  }
-  store.set(key, history);
-}
-
-export function clearHistory(key: string): void {
-  store.delete(key);
-}
-
-/** Drop every chat tied to a business connection (e.g. on disconnect). */
-export function clearByConnection(businessConnectionId: string): void {
-  const prefix = `${businessConnectionId}:`;
-  for (const key of store.keys()) {
-    if (key.startsWith(prefix)) store.delete(key);
+/** Store one incoming text and our reply together, so history never holds half a pair. */
+export function addExchange(key: string, incoming: string, reply: string): void {
+  const now = Date.now();
+  db.exec("BEGIN");
+  try {
+    insert.run(key, "user", incoming, now);
+    insert.run(key, "model", reply, now);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
   }
 }

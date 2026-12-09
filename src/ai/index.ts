@@ -2,6 +2,9 @@ import type { Message } from "../store/sessions";
 import * as gemini from "./gemini";
 import * as ollama from "./ollama";
 import * as whisper from "./whisper";
+import type { MediaPart } from "./shared";
+
+export type { MediaPart } from "./shared";
 
 /**
  * Provider routing.
@@ -58,8 +61,9 @@ export function generateReply(
   systemPrompt: string,
   history: Message[],
   userMessage: string,
+  media: MediaPart[] = [],
 ): Promise<string> {
-  return backends[CHAT_PROVIDER].generateReply(systemPrompt, history, userMessage);
+  return backends[CHAT_PROVIDER].generateReply(systemPrompt, history, userMessage, media);
 }
 
 export function generateJson(systemPrompt: string, userMessage: string): Promise<string> {

@@ -4,6 +4,8 @@ dist/
 voice.json
 contacts.json
 facts.json
+known_chats.json
+data/
 *.swp
 *.swo
 *.log

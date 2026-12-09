@@ -1,5 +1,5 @@
 import type { Message } from "../store/sessions";
-import { withRetry, sanitizeReply } from "./shared";
+import { withRetry, sanitizeReply, type MediaPart } from "./shared";
 
 /**
  * Ollama backend, using the native /api/chat endpoint.
@@ -36,7 +36,7 @@ function toOllamaRole(role: Message["role"]): "user" | "assistant" {
 }
 
 async function chat(
-  messages: Array<{ role: string; content: string }>,
+  messages: Array<{ role: string; content: string; images?: string[] }>,
   model: string,
   { temperature, json }: ChatOptions,
 ): Promise<string> {
@@ -72,11 +72,14 @@ export async function generateReply(
   systemPrompt: string,
   history: Message[],
   userMessage: string,
+  media: MediaPart[] = [],
 ): Promise<string> {
+  // Ollama vision models (gemma3, llava, …) take images only; other media stays a text note.
+  const images = media.filter((m) => m.mimeType.startsWith("image/")).map((m) => m.data);
   const messages = [
     { role: "system", content: systemPrompt },
     ...history.map((m) => ({ role: toOllamaRole(m.role), content: m.content })),
-    { role: "user", content: userMessage },
+    { role: "user", content: userMessage, ...(images.length ? { images } : {}) },
   ];
 
   const raw = await withRetry(() => chat(messages, CHAT_MODEL, { temperature: 0.85 }));

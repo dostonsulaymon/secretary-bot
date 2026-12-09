@@ -1,7 +1,11 @@
 import "dotenv/config";
 import { Bot } from "grammy";
-import { registerBusinessHandlers } from "./handlers/business";
+import { registerBusinessHandlers, refreshConnections } from "./handlers/business";
 import { registerDirectHandlers } from "./handlers/direct";
+import { registerApprovalHandlers } from "./handlers/approval";
+import { registerLearnHandlers } from "./handlers/learn";
+import { startDailyDigest } from "./handlers/digest";
+import { startCalendarSync } from "./profile/calendar";
 import { reportProviders } from "./ai";
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -17,6 +21,14 @@ const bot = new Bot(token);
 // Order matters only for clarity; business_* and message are distinct update types.
 registerBusinessHandlers(bot);
 registerDirectHandlers(bot);
+registerApprovalHandlers(bot); // Send / Edit / I'll answer buttons on held drafts
+registerLearnHandlers(bot); // Save / Skip buttons on learned voice examples
+
+// Nightly "what did my secretary do today?" report to the owner.
+startDailyDigest(bot);
+
+// Real free/busy from the owner's calendar feed (no-op without CALENDAR_ICS_URL).
+startCalendarSync();
 
 // Global error boundary — never let a handler crash the process.
 bot.catch((err) => {
@@ -30,11 +42,15 @@ async function main(): Promise<void> {
   // Resolve and validate AI provider routing before we accept any traffic.
   await reportProviders();
 
+  // Connections and history live in SQLite now; re-sync rights changed while we were down.
+  await refreshConnections(bot.api);
+
   console.log("Starting Secretary Mode bot…");
   await bot.start({
     // Business updates are NOT delivered unless explicitly requested.
     allowed_updates: [
       "message",
+      "callback_query",
       "business_connection",
       "business_message",
       "edited_business_message",

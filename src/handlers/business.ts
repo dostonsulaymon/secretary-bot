@@ -1,14 +1,17 @@
-import { Bot, GrammyError, type Context } from "grammy";
-import { generateReply, transcribeAudio } from "../ai";
+import { Bot, GrammyError, type Api, type Context } from "grammy";
+import { generateReply, transcribeAudio, type MediaPart } from "../ai";
 import { buildSystemPrompt } from "../profile/voice";
 import { getContactContext } from "../profile/contacts";
 import { buildFactsContext } from "../profile/facts";
-import {
-  sessionKey,
-  getHistory,
-  addMessage,
-  clearByConnection,
-} from "../store/sessions";
+import { isQuietHours, quietHoursContext, OWNER_TIMEZONE } from "../profile/schedule";
+import { isNewChat, markChatKnown } from "../store/knownChats";
+import { logActivity } from "../store/activity";
+import { memoryContext, maybeSummarize } from "../profile/memory";
+import { calendarContext } from "../profile/calendar";
+import { checkRisk, requestApproval } from "./approval";
+import { recordOwnerReply } from "./learn";
+import { sessionKey, getHistory, addExchange } from "../store/sessions";
+import { saveConnection, getConnection, enabledConnections } from "../store/connections";
 
 const OWNER_USER_ID = Number(process.env.OWNER_USER_ID);
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN ?? "";
@@ -19,9 +22,6 @@ const SYSTEM_PROMPT =
 // Base persona + voice examples + style hints, composed once at startup.
 // (Facts are composed per message via buildFactsContext() so chat edits apply live.)
 const COMPOSED_SYSTEM_PROMPT = buildSystemPrompt(SYSTEM_PROMPT);
-
-// Owner's timezone — used to ground "what time/day is it" questions. Change as needed.
-const OWNER_TIMEZONE = process.env.OWNER_TIMEZONE ?? "Asia/Tashkent";
 
 /** Fresh real-world context injected per message so replies aren't time-blind. */
 function ownerContext(): string {
@@ -38,23 +38,44 @@ function ownerContext(): string {
   return `Current date and time (${OWNER_TIMEZONE}): ${now}. Use this if asked about the time or date — do not guess.`;
 }
 
+/** Prompt directive for a first-ever message from a chat: open like a new contact, not mid-chat. */
+const NEW_CHAT_DIRECTIVE =
+  "This is your FIRST conversation with this person — there is no prior history between you. " +
+  "Open the way you would when someone new reaches out: briefly greet them and respond to what they actually asked. " +
+  "Do not act like you are in the middle of an ongoing conversation.";
+
 /**
  * The full per-message system prompt. Order matters: static persona/voice first,
  * then facts, then the freshly-computed date/time and per-contact context.
  * Exported so scripts/dry-run.ts previews the exact prompt production uses.
  */
-export function composeSystemPrompt(chatId: number, username?: string): string {
+export function composeSystemPrompt(
+  chatId: number,
+  username?: string,
+  opts?: { newChat?: boolean; key?: string },
+): string {
   return [
     COMPOSED_SYSTEM_PROMPT,
     buildFactsContext(),
     ownerContext(),
+    calendarContext(),
     getContactContext(chatId, username),
+    opts?.key ? memoryContext(opts.key) : "",
+    quietHoursContext(),
+    opts?.newChat ? NEW_CHAT_DIRECTIVE : "",
   ]
     .filter(Boolean)
     .join("\n\n");
 }
 
-// Natural reply pacing. Real humans are bursty: usually quick (at the phone), but
+/** Whether the bot currently answers with its "asleep" behavior. */
+export function isNightMode(): boolean {
+  return isQuietHours();
+}
+
+// ─── Pacing & coalescing config ──────────────────────────────────────────────
+
+// Natural reply pacing. Real humans are bursty: usually quick (at my phone), but
 // occasionally away for minutes. We model a mostly-quick-but-sometimes-long *silent*
 // gap, then a short "typing…" burst right before sending.
 const NATURAL_TYPING = (process.env.NATURAL_TYPING ?? "true").toLowerCase() !== "false";
@@ -64,6 +85,27 @@ const AWAY_GAP_MS: readonly [number, number] = [30000, 120000]; // "stepped away
 const ACTIVE_WINDOW_MS = 60000; // replied recently => still in the conversation
 const AWAY_CHANCE_ACTIVE = 0.08; // small chance of a gap mid-conversation
 const AWAY_CHANCE_IDLE = 0.3; // larger chance when the chat has been quiet
+
+/**
+ * Coalescing window: after an incoming message we wait this long before replying,
+ * and any follow-ups that land meanwhile ("bro", "u there?", a second thought) are
+ * merged into ONE reply. Absorbs double-texting instead of firing one reply per
+ * message. The window itself counts toward the silent gap, so humans never notice it.
+ */
+function parseCoalesceMs(): number {
+  const raw = Number(process.env.REPLY_COALESCE_MS ?? 9000);
+  if (!Number.isFinite(raw)) return 9000;
+  return Math.min(Math.max(raw, 0), 120_000);
+}
+const REPLY_COALESCE_MS = parseCoalesceMs();
+
+/** Mark incoming messages as read when "picking up the phone". Needs the
+ * 'Mark messages as read' right in Chat Automation; degrades gracefully without it. */
+const READ_RECEIPTS = (process.env.READ_RECEIPTS ?? "true").toLowerCase() !== "false";
+
+// After the owner manually replies in a chat, the bot stands down there for a while —
+// a human took over the conversation.
+const TAKEOVER_COOLDOWN_MS = 10 * 60_000;
 
 // Per-chat timestamp of our last reply, for conversation-momentum bias.
 const lastReplyAt = new Map<string, number>();
@@ -94,12 +136,12 @@ function typingMs(reply: string): number {
  * can generate a reply while it ticks — the indicator must be visible *during*
  * generation, which is the whole point of showing it.
  */
-function startTyping(ctx: Context, chatId: number, bizConnId: string): { stop: () => void } {
+function startTyping(api: Api, chatId: number, bizConnId: string): { stop: () => void } {
   let active = true;
   void (async () => {
     while (active) {
       try {
-        await ctx.api.sendChatAction(chatId, "typing", { business_connection_id: bizConnId });
+        await api.sendChatAction(chatId, "typing", { business_connection_id: bizConnId });
       } catch {
         // best-effort — never let a typing blip stop the actual reply
       }
@@ -108,16 +150,6 @@ function startTyping(ctx: Context, chatId: number, bizConnId: string): { stop: (
   })();
   return { stop: () => { active = false; } };
 }
-
-/** What we remember about an active business connection. */
-interface ConnectionInfo {
-  id: string;
-  userChatId: number;
-  canReply: boolean;
-  isEnabled: boolean;
-}
-
-const connections = new Map<string, ConnectionInfo>();
 
 /**
  * Bot API 9.0 moved `can_reply` from the connection root into `rights`.
@@ -135,134 +167,295 @@ function isInactiveChatError(err: unknown): boolean {
   );
 }
 
-/** Download a Telegram voice note and transcribe it to text via Gemini. */
-async function transcribeVoice(ctx: Context, fileId: string, mimeType?: string): Promise<string> {
-  const file = await ctx.api.getFile(fileId);
-  if (!file.file_path) throw new Error("Telegram returned no file_path");
-  const url = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${file.file_path}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`voice download failed: ${res.status}`);
-  const base64 = Buffer.from(await res.arrayBuffer()).toString("base64");
-  return transcribeAudio(base64, mimeType ?? "audio/ogg");
+// ─── Coalescing buffer & takeover state ──────────────────────────────────────
+
+interface PendingReply {
+  bizConnId: string;
+  chatId: number;
+  username?: string;
+  texts: string[];
+  media: MediaPart[][]; // per message, aligned with texts/messageIds
+  messageIds: number[];
+  timer?: ReturnType<typeof setTimeout>;
 }
 
-async function notifyOwner(ctx: Context, text: string): Promise<void> {
+// One buffer per chat: messages arriving within the coalescing window merge into one reply.
+const pendingReplies = new Map<string, PendingReply>();
+
+// Chats with a reply pipeline currently running. At most one per chat: messages that
+// arrive meanwhile stay buffered and are absorbed by (or follow) the running one, so a
+// chat can never get two parallel replies built from the same stale history.
+const inFlight = new Set<string>();
+
+// Chat key -> timestamp of the owner's most recent manual message there.
+const takeoverAt = new Map<string, number>();
+
+// Connections where mark-as-read failed (e.g. right not granted) — warn only once.
+const readReceiptWarned = new Set<string>();
+
+// Corrections to already-answered messages, folded into the next reply's input.
+const editNotes = new Map<string, string[]>();
+
+function addEditNote(key: string, text: string): void {
+  const notes = editNotes.get(key) ?? [];
+  notes.push(text);
+  editNotes.set(key, notes.slice(-3));
+}
+
+function takeEditNotes(key: string): string {
+  const notes = editNotes.get(key);
+  if (!notes?.length) return "";
+  editNotes.delete(key);
+  return notes.map((n) => `(They edited an earlier message to: "${n}")`).join("\n") + "\n";
+}
+
+// Incoming texts nobody has answered yet (bot or owner), per chat. Lets an owner's
+// manual reply be paired with what it answered — for history and for learning.
+const unanswered = new Map<string, string[]>();
+
+function handleOwnerTakeover(key: string): string {
+  const entry = pendingReplies.get(key);
+  if (entry) {
+    clearTimeout(entry.timer);
+    pendingReplies.delete(key);
+  }
+  takeoverAt.set(key, Date.now());
+  const them = (unanswered.get(key) ?? []).join("\n");
+  unanswered.delete(key);
+  return them;
+}
+
+function isTakenOver(key: string): boolean {
+  const t = takeoverAt.get(key);
+  return t !== undefined && Date.now() - t < TAKEOVER_COOLDOWN_MS;
+}
+
+function cancelPendingForConnection(businessConnectionId: string): void {
+  const prefix = `${businessConnectionId}:`;
+  for (const [key, entry] of pendingReplies) {
+    if (key.startsWith(prefix)) {
+      clearTimeout(entry.timer);
+      pendingReplies.delete(key);
+    }
+  }
+}
+
+async function markRead(
+  api: Api,
+  bizConnId: string,
+  chatId: number,
+  messageIds: number[],
+): Promise<void> {
+  try {
+    for (const id of messageIds) {
+      await api.readBusinessMessage(bizConnId, chatId, id);
+    }
+  } catch (err) {
+    if (!readReceiptWarned.has(bizConnId)) {
+      readReceiptWarned.add(bizConnId);
+      console.warn(
+        `Mark-as-read unavailable on connection ${bizConnId} — grant 'Mark messages as read' in Chat Automation. (${(err as Error).message})`,
+      );
+    }
+  }
+}
+
+export async function notifyOwner(api: Api, text: string): Promise<void> {
   if (!Number.isFinite(OWNER_USER_ID)) return;
   try {
-    await ctx.api.sendMessage(OWNER_USER_ID, text);
+    await api.sendMessage(OWNER_USER_ID, text);
   } catch (err) {
     console.error("Failed to notify owner:", err);
   }
 }
 
-export function registerBusinessHandlers(bot: Bot): void {
-  // 1. Connection lifecycle: connect / disconnect.
-  bot.on("business_connection", async (ctx) => {
-    const conn = ctx.businessConnection;
-    const canReply = extractCanReply(conn);
+/** Download a Telegram file as base64. (Bot API getFile caps downloads at 20 MB.) */
+async function downloadFile(api: Api, fileId: string): Promise<string> {
+  const file = await api.getFile(fileId);
+  if (!file.file_path) throw new Error("Telegram returned no file_path");
+  const url = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${file.file_path}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`download failed: ${res.status}`);
+  return Buffer.from(await res.arrayBuffer()).toString("base64");
+}
 
-    if (!conn.is_enabled) {
-      connections.delete(conn.id);
-      clearByConnection(conn.id);
-      console.log(`Business connection disabled: ${conn.id}`);
-      await notifyOwner(ctx, `🔌 Secretary Mode disconnected (connection ${conn.id}).`);
+/** Download a Telegram voice note and transcribe it to text. */
+async function transcribeVoice(api: Api, fileId: string, mimeType?: string): Promise<string> {
+  return transcribeAudio(await downloadFile(api, fileId), mimeType ?? "audio/ogg");
+}
+
+// Inline media is sent with the request, so keep each attachment well under the
+// 20 MB request limit. Larger files are mentioned by name only.
+const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
+// base64 grows data by 4/3, so cap the raw total per request to stay under 20 MB.
+const MAX_REQUEST_MEDIA_BYTES = 14 * 1024 * 1024;
+const VIEWABLE_DOC = /^(image\/|application\/pdf$|text\/)/;
+
+type BusinessMsg = NonNullable<Context["update"]["business_message"]>;
+
+/**
+ * Turn a non-text message into (a) a short text stand-in for history and the prompt,
+ * and (b) the attachment itself, when the model can look at it.
+ */
+async function resolveMedia(api: Api, msg: BusinessMsg): Promise<{ text: string; media: MediaPart[] } | null> {
+  const caption = msg.caption ? `\n${msg.caption}` : "";
+  const grab = async (fileId: string, size: number | undefined, mimeType: string): Promise<MediaPart[]> =>
+    size !== undefined && size > MAX_MEDIA_BYTES ? [] : [{ mimeType, data: await downloadFile(api, fileId) }];
+
+  if (msg.photo?.length) {
+    const best = msg.photo[msg.photo.length - 1]!;
+    return { text: `[sent a photo]${caption}`, media: await grab(best.file_id, best.file_size, "image/jpeg") };
+  }
+  if (msg.video_note) {
+    const v = msg.video_note;
+    return { text: "[sent a round video message]", media: await grab(v.file_id, v.file_size, "video/mp4") };
+  }
+  if (msg.video) {
+    const v = msg.video;
+    return { text: `[sent a video]${caption}`, media: await grab(v.file_id, v.file_size, v.mime_type ?? "video/mp4") };
+  }
+  if (msg.document) {
+    const d = msg.document;
+    const name = d.file_name ?? "a file";
+    const mime = d.mime_type ?? "";
+    const media = VIEWABLE_DOC.test(mime) ? await grab(d.file_id, d.file_size, mime) : [];
+    return { text: `[sent a file: ${name}]${caption}`, media };
+  }
+  if (msg.sticker) {
+    return { text: `[sent a sticker${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`, media: [] };
+  }
+  if (msg.location) return { text: "[shared a location]", media: [] };
+  if (msg.contact) return { text: `[shared a contact: ${msg.contact.first_name}]`, media: [] };
+  return null;
+}
+
+// ─── The detached reply pipeline ─────────────────────────────────────────────
+
+interface ReplyJob {
+  bizConnId: string;
+  chatId: number;
+  key: string;
+  username?: string;
+  text: string;
+  media: MediaPart[];
+  messageIds: number[];
+}
+
+/**
+ * Turn buffered message(s) into one sent reply. Runs DETACHED from the grammY update
+ * loop: the handler returns immediately after enqueueing, so this chat's pacing delays
+ * never block updates from other chats (grammY processes updates sequentially).
+ */
+async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
+  const api = bot.api;
+  const { bizConnId, chatId, key, username } = job;
+  let { text } = job;
+  const media = [...job.media];
+  const messageIds = [...job.messageIds];
+  const startedAt = Date.now();
+
+  try {
+    const conn = getConnection(bizConnId);
+
+    // A human may have taken over while the buffer was filling.
+    if (isTakenOver(key)) {
+      console.log(`Owner took over chat ${chatId}; dropping queued reply.`);
       return;
     }
-
-    connections.set(conn.id, {
-      id: conn.id,
-      userChatId: conn.user_chat_id,
-      canReply,
-      isEnabled: conn.is_enabled,
-    });
-
-    console.log(
-      `Business connection active: ${conn.id} (user_chat_id=${conn.user_chat_id}, can_reply=${canReply})`,
-    );
-    await notifyOwner(
-      ctx,
-      `✅ Secretary Mode active.\nConnection ID: ${conn.id}\ncan_reply: ${canReply}`,
-    );
-
-    if (!canReply) {
-      await notifyOwner(
-        ctx,
-        "⚠️ This connection does NOT grant reply permission. Enable 'Reply to messages' in Telegram → Chat Automation so I can respond.",
-      );
-    }
-  });
-
-  // 2. Incoming message in a managed chat — the core auto-responder.
-  bot.on("business_message", async (ctx) => {
-    const msg = ctx.update.business_message;
-    if (!msg) return;
-
-    const bizConnId = msg.business_connection_id;
-    const chatId = msg.chat.id;
-    const fromId = msg.from?.id;
-
-    if (!bizConnId) return;
-
-    // Log sender identity so the owner can reference them in contacts (chat_id / @username).
-    console.log(
-      `business_message from id=${fromId}${msg.from?.username ? ` @${msg.from.username}` : ""} in chat ${chatId}`,
-    );
-
-    // Never reply to the owner's own outgoing messages (before any transcription work).
-    if (fromId !== undefined && fromId === OWNER_USER_ID) return;
-
-    // Respect reply rights if we know them for this connection.
-    const conn = connections.get(bizConnId);
     if (conn && !conn.canReply) {
       console.warn(`Connection ${bizConnId} lacks can_reply; skipping chat ${chatId}.`);
       return;
     }
 
-    // Resolve the incoming text: message text, or a transcribed voice note.
-    let text = msg.text;
-    if (!text && msg.voice) {
-      try {
-        text = await transcribeVoice(ctx, msg.voice.file_id, msg.voice.mime_type);
-        console.log(`Transcribed voice in chat ${chatId}: "${text}"`);
-      } catch (err) {
-        console.error(`Voice transcription failed for chat ${chatId}:`, err);
-        await notifyOwner(
-          ctx,
-          `⚠️ Couldn't transcribe a voice message in chat ${chatId}: ${(err as Error).message}`,
-        );
-        return;
-      }
-    }
-    if (!text) return; // ignore other media (photos, stickers, …) for now
-
-    const key = sessionKey(bizConnId, chatId);
     const history = getHistory(key);
 
     // Human pacing, in the order a person actually does it:
     //   1. a silent gap — you're away from the phone, so nothing is shown;
-    //   2. you pick it up and start typing — the indicator goes on HERE and stays on
-    //      while the model generates, so slow models still look like someone thumbing
-    //      out a message rather than a dead chat;
+    //   2. you pick it up (messages become read), start typing — the indicator goes
+    //      on HERE and stays on while the model generates, so slow models still look
+    //      like someone thumbing out a message rather than a dead chat;
     //   3. the reply lands.
+    // The coalescing window already provided some silence, so it counts toward the gap.
     if (NATURAL_TYPING) {
-      const gap = decideGapMs(key);
+      const gap = Math.max(0, decideGapMs(key) - REPLY_COALESCE_MS);
       if (gap > 0) await sleep(gap);
     }
 
-    const typing = NATURAL_TYPING ? startTyping(ctx, chatId, bizConnId) : null;
+    // Re-check after the silent gap: the owner may have answered during it.
+    if (isTakenOver(key)) {
+      console.log(`Owner took over chat ${chatId} during the gap; dropping reply.`);
+      return;
+    }
+
+    // Follow-ups that landed during the silent gap join this reply instead of
+    // waiting for their own.
+    const extra = pendingReplies.get(key);
+    if (extra?.texts.length) {
+      clearTimeout(extra.timer);
+      pendingReplies.delete(key);
+      text = [text, ...extra.texts].join("\n");
+      media.push(...extra.media.flat());
+      messageIds.push(...extra.messageIds);
+    }
+    text = takeEditNotes(key) + text;
+    let mediaBytes = 0;
+    const sendable = media.filter((m) => (mediaBytes += (m.data.length * 3) / 4) <= MAX_REQUEST_MEDIA_BYTES);
+
+    // Picking up the phone: the unread messages get read, then typing starts.
+    if (READ_RECEIPTS && messageIds.length) {
+      await markRead(api, bizConnId, chatId, messageIds);
+    }
+
+    const typing = NATURAL_TYPING ? startTyping(api, chatId, bizConnId) : null;
     const genStartedAt = Date.now();
+
+    const firstContact = isNewChat(key);
 
     let reply: string;
     try {
-      reply = await generateReply(composeSystemPrompt(chatId, msg.from?.username), history, text);
+      reply = await generateReply(
+        composeSystemPrompt(chatId, username, { newChat: firstContact, key }),
+        history,
+        text,
+        sendable,
+      );
     } catch (err) {
       typing?.stop();
       console.error(`Model error for chat ${chatId}:`, err);
       await notifyOwner(
-        ctx,
+        api,
         `⚠️ The model failed to answer chat ${chatId}: ${(err as Error).message}`,
       );
       // Do NOT send a broken/placeholder reply — stay silent.
+      logActivity("fail", chatId, `model error: ${(err as Error).message}`, username);
+      return;
+    }
+
+    if (isTakenOver(key)) {
+      typing?.stop();
+      console.log(`Owner took over chat ${chatId} during generation; dropping reply.`);
+      return;
+    }
+
+    const target: Delivery = { bizConnId, chatId, key, username, text, firstContact };
+
+    // Replies that quote prices, commit to times or touch sensitive ground wait for the owner.
+    const verdict = await checkRisk(text, reply);
+    if (verdict.risky) {
+      typing?.stop();
+      const heldAt = Date.now();
+      await requestApproval(api, {
+        chatKey: key,
+        label: username ? `@${username}` : `chat ${chatId}`,
+        incoming: text,
+        reply,
+        reason: verdict.reason,
+        send: (finalText) => deliver(api, target, finalText),
+        // Stale once the owner wrote in that chat since this reply started, or any
+        // later reply went out there — sending it then would be out of order.
+        stale: () => (takeoverAt.get(key) ?? 0) > startedAt || (lastReplyAt.get(key) ?? 0) > heldAt,
+      });
+      logActivity("held", chatId, reply, username);
       return;
     }
 
@@ -274,33 +467,299 @@ export function registerBusinessHandlers(bot: Bot): void {
       typing.stop();
     }
 
-    try {
-      await ctx.api.sendMessage(chatId, reply, {
-        business_connection_id: bizConnId,
-      });
-      // Only persist once the send succeeds, so history stays consistent.
-      addMessage(key, "user", text);
-      addMessage(key, "model", reply);
-      lastReplyAt.set(key, Date.now()); // for conversation-momentum pacing
+    // Last chance to stand down: the owner may have replied while the model generated.
+    if (isTakenOver(key)) {
+      console.log(`Owner took over chat ${chatId} during generation; dropping reply.`);
+      return;
+    }
 
-    } catch (err) {
-      if (isInactiveChatError(err)) {
-        console.warn(`Chat ${chatId} outside 24h activity window — skipping silently.`);
-        return;
-      }
-      console.error(`Failed to send business reply to chat ${chatId}:`, err);
+    await deliver(api, target, reply);
+  } catch (err) {
+    // Detached task: nothing above us catches, so swallow-and-log to protect the process.
+    console.error(`Unhandled error in reply pipeline for chat ${chatId}:`, err);
+  }
+}
+
+interface Delivery {
+  bizConnId: string;
+  chatId: number;
+  key: string;
+  username?: string;
+  text: string;
+  firstContact: boolean;
+}
+
+/**
+ * Send `reply` into the chat as the owner and record it. Used by the pipeline and by
+ * the approval buttons. Returns a one-line status for the owner.
+ */
+async function deliver(api: Api, d: Delivery, reply: string): Promise<string> {
+  const { bizConnId, chatId, key, username, text, firstContact } = d;
+  try {
+    await api.sendMessage(chatId, reply, { business_connection_id: bizConnId });
+  } catch (err) {
+    if (isInactiveChatError(err)) {
+      console.warn(`Chat ${chatId} outside 24h activity window — skipping silently.`);
+      return "⌛ Not sent — the chat is outside Telegram's 24h reply window.";
+    }
+    console.error(`Failed to send business reply to chat ${chatId}:`, err);
+    logActivity("fail", chatId, `send error: ${(err as Error).message}`, username);
+    await notifyOwner(api, `⚠️ Couldn't send reply to chat ${chatId}: ${(err as Error).message}`);
+    return `⚠️ Send failed: ${(err as Error).message}`;
+  }
+  // Only persist once the send succeeds, so history stays consistent.
+  addExchange(key, text, reply);
+  unanswered.delete(key);
+  void maybeSummarize(key);
+  lastReplyAt.set(key, Date.now()); // for conversation-momentum pacing
+  if (firstContact) markChatKnown(key); // the greeting actually landed
+  logActivity("out", chatId, reply, username);
+  return "✅ Sent.";
+}
+
+/** What arrives from the handler before buffering. */
+interface IncomingMessage {
+  bizConnId: string;
+  chatId: number;
+  key: string;
+  username?: string;
+  text: string;
+  media: MediaPart[];
+  messageId: number;
+}
+
+function armCoalesceTimer(bot: Bot, key: string, entry: PendingReply): void {
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => startPipeline(bot, key), REPLY_COALESCE_MS);
+}
+
+/** Hand the chat's buffer to a reply pipeline — unless one is already running there. */
+function startPipeline(bot: Bot, key: string): void {
+  if (inFlight.has(key)) return;
+  const buffered = pendingReplies.get(key);
+  if (!buffered?.texts.length) return;
+  pendingReplies.delete(key);
+  inFlight.add(key);
+  void processBufferedReply(bot, {
+    bizConnId: buffered.bizConnId,
+    chatId: buffered.chatId,
+    key,
+    username: buffered.username,
+    text: buffered.texts.join("\n"),
+    media: buffered.media.flat(),
+    messageIds: [...buffered.messageIds],
+  }).finally(() => {
+    inFlight.delete(key);
+    // Messages that arrived while the model was generating get their own reply.
+    const next = pendingReplies.get(key);
+    if (next?.texts.length) armCoalesceTimer(bot, key, next);
+  });
+}
+
+/** Append a resolved message to the chat's buffer and arm/reset its coalescing timer. */
+function enqueueMessage(bot: Bot, job: IncomingMessage): void {
+  let entry = pendingReplies.get(job.key);
+  if (!entry) {
+    entry = { bizConnId: job.bizConnId, chatId: job.chatId, username: job.username, texts: [], media: [], messageIds: [] };
+    pendingReplies.set(job.key, entry);
+  }
+  entry.texts.push(job.text);
+  entry.media.push(job.media);
+  entry.messageIds.push(job.messageId);
+  unanswered.set(job.key, [...(unanswered.get(job.key) ?? []), job.text].slice(-5));
+  // A running pipeline absorbs (or follows up on) this message itself.
+  if (inFlight.has(job.key)) return;
+  armCoalesceTimer(bot, job.key, entry);
+}
+
+export function registerBusinessHandlers(bot: Bot): void {
+  // 1. Connection lifecycle: connect / disconnect.
+  bot.on("business_connection", async (ctx) => {
+    const conn = ctx.businessConnection;
+    const canReply = extractCanReply(conn);
+
+    if (!conn.is_enabled) {
+      // History is kept on disconnect (records are never wiped); the connection is
+      // just marked disabled so nothing replies through it.
+      saveConnection({ id: conn.id, userChatId: conn.user_chat_id, canReply, isEnabled: false });
+      cancelPendingForConnection(conn.id);
+      console.log(`Business connection disabled: ${conn.id}`);
+      await notifyOwner(ctx.api, `🔌 Secretary Mode disconnected (connection ${conn.id}).`);
+      return;
+    }
+
+    saveConnection({
+      id: conn.id,
+      userChatId: conn.user_chat_id,
+      canReply,
+      isEnabled: conn.is_enabled,
+    });
+
+    console.log(
+      `Business connection active: ${conn.id} (user_chat_id=${conn.user_chat_id}, can_reply=${canReply})`,
+    );
+    await notifyOwner(
+      ctx.api,
+      `✅ Secretary Mode active.\nConnection ID: ${conn.id}\ncan_reply: ${canReply}`,
+    );
+
+    if (!canReply) {
       await notifyOwner(
-        ctx,
-        `⚠️ Couldn't send reply to chat ${chatId}: ${(err as Error).message}`,
+        ctx.api,
+        "⚠️ This connection does NOT grant reply permission. Enable 'Reply to messages' in Telegram → Chat Automation so I can respond.",
       );
     }
   });
 
-  // 3. Cleanup when managed messages are deleted (best-effort, log only).
+  // 2. Incoming message in a managed chat — buffer it; the actual reply runs detached.
+  bot.on("business_message", async (ctx) => {
+    const msg = ctx.update.business_message;
+    if (!msg) return;
+
+    const bizConnId = msg.business_connection_id;
+    const chatId = msg.chat.id;
+    const fromId = msg.from?.id;
+
+    if (!bizConnId) return;
+
+    const key = sessionKey(bizConnId, chatId);
+
+    // Log sender identity so the owner can reference them in contacts (chat_id / @username).
+    console.log(
+      `business_message from id=${fromId}${msg.from?.username ? ` @${msg.from.username}` : ""} in chat ${chatId}`,
+    );
+
+    // Our own replies come back as business_message updates sent "by the owner", marked
+    // with sender_business_bot. They are not a takeover and not the owner's voice.
+    if (msg.sender_business_bot) return;
+
+    // Never reply to the owner's own outgoing messages (before any transcription work).
+    // Instead, treat them as a takeover signal: the human is answering this chat now.
+    if (fromId !== undefined && fromId === OWNER_USER_ID) {
+      const them = handleOwnerTakeover(key);
+      logActivity("takeover", chatId, msg.text ?? "", msg.from?.username);
+      if (them && msg.text) {
+        // The owner's own answer goes into history so the bot knows what was said,
+        // and becomes a candidate voice example. In a business chat, chat.id is the contact.
+        addExchange(key, them, msg.text);
+        await recordOwnerReply(ctx.api, chatId, msg.chat.username, them, msg.text);
+      }
+      return;
+    }
+
+    // Respect reply rights if we know them for this connection.
+    const conn = getConnection(bizConnId);
+    if (conn && !conn.canReply) {
+      console.warn(`Connection ${bizConnId} lacks can_reply; skipping chat ${chatId}.`);
+      return;
+    }
+
+    // Resolve the incoming text: message text, or a transcribed voice note.
+    let text = msg.text;
+    if (!text && msg.voice) {
+      try {
+        text = await transcribeVoice(ctx.api, msg.voice.file_id, msg.voice.mime_type);
+        console.log(`Transcribed voice in chat ${chatId}: "${text}"`);
+      } catch (err) {
+        console.error(`Voice transcription failed for chat ${chatId}:`, err);
+        await notifyOwner(
+          ctx.api,
+          `⚠️ Couldn't transcribe a voice message in chat ${chatId}: ${(err as Error).message}`,
+        );
+        return;
+      }
+    }
+    let media: MediaPart[] = [];
+    if (!text) {
+      try {
+        const resolved = await resolveMedia(ctx.api, msg);
+        if (!resolved) return; // nothing we can meaningfully answer (polls, dice, …)
+        text = resolved.text;
+        media = resolved.media;
+      } catch (err) {
+        console.error(`Couldn't fetch media in chat ${chatId}:`, err);
+        await notifyOwner(ctx.api, `⚠️ Couldn't open an attachment in chat ${chatId}: ${(err as Error).message}`);
+        return;
+      }
+    }
+
+    logActivity("in", chatId, text, msg.from?.username);
+
+    // Fast path: buffer + schedule. All pacing happens in the detached task.
+    enqueueMessage(bot, {
+      bizConnId,
+      chatId,
+      key,
+      username: msg.from?.username,
+      text,
+      media,
+      messageId: msg.message_id,
+    });
+  });
+
+  // 3. An incoming message was edited. Still buffered → reply to the new text.
+  //    Already answered → remember the correction for the next reply, without
+  //    sending an extra message just because someone fixed a typo.
+  bot.on("edited_business_message", (ctx) => {
+    const msg = ctx.update.edited_business_message;
+    if (!msg?.business_connection_id || !msg.text) return;
+    if (msg.from?.id === OWNER_USER_ID) return;
+    const key = sessionKey(msg.business_connection_id, msg.chat.id);
+
+    const entry = pendingReplies.get(key);
+    const idx = entry?.messageIds.indexOf(msg.message_id) ?? -1;
+    if (entry && idx >= 0) {
+      entry.texts[idx] = msg.text;
+      console.log(`Buffered message edited in chat ${msg.chat.id}; replying to the new text.`);
+    } else {
+      addEditNote(key, msg.text);
+      console.log(`Answered message edited in chat ${msg.chat.id}; noted for the next reply.`);
+    }
+    logActivity("in", msg.chat.id, `(edited) ${msg.text}`, msg.from?.username);
+  });
+
+  // 4. Incoming messages deleted before we answered are dropped from the buffer.
   bot.on("deleted_business_messages", (ctx) => {
     const del = ctx.update.deleted_business_messages;
+    const key = sessionKey(del.business_connection_id, del.chat.id);
+    const entry = pendingReplies.get(key);
+    if (entry) {
+      for (const id of del.message_ids) {
+        const idx = entry.messageIds.indexOf(id);
+        if (idx >= 0) {
+          entry.messageIds.splice(idx, 1);
+          entry.texts.splice(idx, 1);
+          entry.media.splice(idx, 1);
+        }
+      }
+      if (!entry.texts.length) {
+        clearTimeout(entry.timer);
+        pendingReplies.delete(key);
+        console.log(`All buffered messages deleted in chat ${del.chat.id}; reply cancelled.`);
+      }
+    }
     console.log(
       `Messages deleted in chat ${del.chat.id} (connection ${del.business_connection_id}).`,
     );
   });
+}
+
+/**
+ * On startup, re-read every connection we knew about from Telegram, so rights changed
+ * (or a disconnect that happened) while the bot was down are picked up before any reply.
+ */
+export async function refreshConnections(api: Api): Promise<void> {
+  for (const known of enabledConnections()) {
+    try {
+      const conn = await api.getBusinessConnection(known.id);
+      saveConnection({
+        id: conn.id,
+        userChatId: conn.user_chat_id,
+        canReply: extractCanReply(conn),
+        isEnabled: conn.is_enabled,
+      });
+    } catch (err) {
+      console.warn(`Couldn't refresh business connection ${known.id}: ${(err as Error).message}`);
+    }
+  }
 }

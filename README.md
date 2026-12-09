@@ -4,13 +4,13 @@
 
 **An AI auto-responder for your personal Telegram account.**
 
-When someone messages you, a bot connected via Telegram's Business (Secretary) Mode replies *as you* — in your voice, your language, and within your rules — powered by Google Gemini 2.5 Flash.
+When someone messages you, a bot connected via Telegram's Business (Secretary) Mode replies *as you* — in your voice, your language, and within your rules — powered by Google Gemini.
 
 [![CI](https://github.com/dostonsulaymon/secretary-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/dostonsulaymon/secretary-bot/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A518-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![grammY](https://img.shields.io/badge/grammY-1.30-009688)](https://grammy.dev/)
-[![Gemini](https://img.shields.io/badge/Gemini-2.5%20Flash-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
+[![Gemini](https://img.shields.io/badge/Gemini-3.8%20Flash-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#license)
 
 </div>
@@ -28,11 +28,22 @@ Secretary Bot uses Telegram's [Business Mode](https://core.telegram.org/bots#bus
 - 🤝 **Learns relationships** — paste a real chat and it captures how you talk to *that specific person* (tone + example exchanges), so replies match each relationship.
 - 🗣️ **Configure by chat** — DM the bot *"treat @ali as my client, he's a he"* or *"add a fact: I don't work weekends"* and it parses, confirms, and saves contacts **and facts** — no file editing, no restart.
 - 📇 **Personal knowledge base** — answers from a facts/FAQ file, and refuses to invent personal details it doesn't know.
+- 💬 **Coalesces double-texts** — rapid follow-ups ("bro", "u there?") are merged into one reply instead of firing one per message. The wait counts as part of the natural pacing gap.
+- 👻 **Takeover-aware** — when you manually reply in a chat, the bot cancels its queued reply and stands down there for 10 minutes. It never double-replies over you.
+- 👁️ **Read receipts** — marks incoming messages as read when it "picks up the phone", right before the typing burst (needs the *Mark messages as read* right; degrades silently without it).
+- 🌙 **Quiet hours** — during `QUIET_HOURS` replies shrink to one-line acknowledgements that promise nothing ("will get back to you tomorrow") instead of a 3 AM essay in your voice.
+- 👋 **New-chat greetings** — a first-ever message from a chat gets a proper hello rather than a mid-conversation reply; restart-safe via `known_chats.json`.
+- 📊 **Nightly digest** — once a day the bot DMs you: volume, who wrote, failures, times you took over, and any commitments it made under your name (prices quoted, promises made).
 - ⌨️ **Human pacing** — bursty, bimodal timing: usually replies in seconds, but occasionally goes quiet for a minute or two like someone who stepped away, then a short "typing…" burst right before sending. Momentum-aware (rapid back-and-forth stays snappy).
 - 🎙️ **Voice notes** — transcribes incoming voice messages (Uzbek/Russian/English, kept verbatim) and replies to them like any text.
 - 🌍 **Language-matching** — replies in whatever language the sender writes in.
 - 🏠 **Local or cloud** — run on Gemini, or fully offline on a local model via Ollama, or mix the two per job.
-- 💬 **Per-chat memory** — keeps the last 20 message pairs of context for each conversation.
+- 💬 **Per-chat memory that survives restarts** — history lives in SQLite (`data/secretary.db`); the model sees the last 20 pairs, and older messages are folded into a short per-contact summary ("I promised her the price list on Friday").
+- ✋ **Approve before it speaks for you** — replies that quote prices, commit to a time, touch personal details, or answer an angry/urgent message are held and sent to your DMs with **Send / Edit / I'll answer** buttons (`APPROVAL_MODE`).
+- 🪞 **Learns from your own replies** — when you answer someone yourself, that exchange is kept; after 5, you get one tap to save them as examples of how you talk to that person.
+- 🖼️ **Sees attachments** — photos, screenshots, PDFs, text files, videos and round video messages are passed to the model; stickers, locations and contacts become short text cues.
+- 📅 **Real availability** — reads your calendar's secret iCal address and answers "are you free tomorrow?" from real busy blocks (titles stay private by default).
+- ✏️ **Edit- and delete-aware** — an edit before the reply changes what it answers; an edit after is noted for the next reply; a message deleted before the reply cancels it.
 - ⏰ **Time-aware** — grounded with your real local date/time, so it never fabricates "what time is it?"
 - 🔇 **No leaked reasoning** — Gemini's internal thinking is disabled and sanitized so only the final message is sent.
 - 🛡️ **Safe by design** — never replies to your own messages, respects Telegram's 24-hour window, and notifies you instead of sending a broken reply on failure.
@@ -40,7 +51,7 @@ Secretary Bot uses Telegram's [Business Mode](https://core.telegram.org/bots#bus
 ## How it works
 
 ```
-Someone messages YOU ──▶ Telegram ──(business_message)──▶ Secretary Bot ──▶ Gemini 2.5 Flash
+Someone messages YOU ──▶ Telegram ──(business_message)──▶ Secretary Bot ──▶ Gemini
                                                                               │
           Their chat  ◀──(sendMessage with business_connection_id)───────────┘
 ```
@@ -110,9 +121,18 @@ All configuration lives in `.env` (see [`.env.example`](.env.example)):
 | `SYSTEM_PROMPT` | ✅ | Base persona / instructions for the model |
 | `OWNER_TIMEZONE` | — | IANA timezone for date/time grounding (default `Asia/Tashkent`) |
 | `NATURAL_TYPING` | — | Show "typing…" and delay replies to feel human; `false` to reply instantly (default `true`) |
+| `REPLY_COALESCE_MS` | — | Window (ms) to absorb double-texts into one reply; the wait counts as part of the natural gap. `0` disables (default `9000`) |
+| `READ_RECEIPTS` | — | Mark incoming messages read when replying; needs the *Mark messages as read* right in Chat Automation (default `true`) |
+| `QUIET_HOURS` | — | Owner-local window like `23:00-08:00` (may wrap midnight); replies become short no-commitment acknowledgements inside it |
+| `DIGEST_HOUR` / `DIGEST_ENABLED` | — | Nightly activity digest to your DMs at this owner-local hour (default `21`, enabled) |
 | `AI_PROVIDER` | — | `gemini` (default) or `ollama`. Sets all three jobs at once |
 | `AI_PROVIDER_CHAT` / `_ADMIN` / `_TRANSCRIBE` | — | Override the provider per job — see [Model providers](#model-providers) |
-| `GEMINI_MODEL` | — | Default `gemini-2.5-flash` |
+| `GEMINI_MODEL` | — | Default `gemini-3.8-flash` (`gemini-2.5-flash` was shut down on 2026-12-01) |
+| `APPROVAL_MODE` | — | `risky` (default): hold risky replies for your OK · `all`: approve every reply · `off`: send everything automatically |
+| `LEARN_FROM_REPLIES` | — | Collect your manual replies as voice examples, saved only after you tap Save (default `true`) |
+| `CALENDAR_ICS_URL` | — | Your calendar's *secret address in iCal format* (Google Calendar → Settings → your calendar). Read-only, no OAuth |
+| `CALENDAR_SHOW_TITLES` | — | Let the model see event titles, not just busy/free (default `false`) |
+| `DB_PATH` | — | SQLite file for history, connections, summaries and learned examples (default `data/secretary.db`) |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | — | Default `http://localhost:11434` / `gemma3:12b` |
 | `OLLAMA_NUM_CTX` / `OLLAMA_KEEP_ALIVE` | — | Default `8192` / `30m` |
 | `WHISPER_BASE_URL` / `WHISPER_MODEL` / `WHISPER_LANGUAGE` | — | Local speech-to-text, only for `AI_PROVIDER_TRANSCRIBE=whisper` |
@@ -229,27 +249,37 @@ src/
 ├── handlers/
 │   ├── business.ts       # business_connection + business_message (the core auto-responder)
 │   ├── direct.ts         # routes owner DMs to admin; canned reply for everyone else
-│   └── admin.ts          # owner control panel — manage contacts by chatting with the bot
+│   ├── admin.ts          # owner control panel — manage contacts by chatting with the bot
+│   ├── approval.ts       # risky-reply classifier + Send / Edit / I'll answer drafts
+│   ├── learn.ts          # learn voice examples from your own manual replies
+│   └── digest.ts         # nightly "what did my secretary do today?" report
 ├── ai/
 │   ├── index.ts          # provider routing (chat / admin / transcribe)
 │   ├── gemini.ts         # Gemini API backend
 │   ├── ollama.ts         # local backend via Ollama /api/chat
 │   ├── whisper.ts        # local speech-to-text (/v1/audio/transcriptions)
-│   └── shared.ts         # retry + reasoning-leak sanitiser
+│   └── shared.ts         # retry, reasoning-leak sanitiser, media type
 ├── profile/
 │   ├── voice.ts          # persona + style + voice examples → system prompt
 │   ├── contacts.ts       # per-sender tone & rules lookup (by chat_id / @username)
-│   └── facts.ts          # facts/FAQ knowledge base + anti-hallucination guard
+│   ├── facts.ts          # facts/FAQ knowledge base + anti-hallucination guard
+│   ├── schedule.ts       # quiet hours in the owner's timezone
+│   ├── memory.ts         # rolling per-contact summary of older messages
+│   └── calendar.ts       # busy/free from your calendar's iCal feed
 └── store/
-    └── sessions.ts       # in-memory per-chat conversation memory
+    ├── db.ts             # SQLite (node:sqlite) schema — data/secretary.db
+    ├── sessions.ts       # per-chat conversation history (SQLite)
+    ├── connections.ts    # business connections + rights, restart-safe
+    ├── knownChats.ts     # persisted set of chats we've talked to (restart-safe greetings)
+    └── activity.ts       # append-only daily activity log (feeds the digest)
 ```
 
 ## Limitations
 
-- **Memory is in-process** — conversation history is wiped on restart. Swap `src/store/sessions.ts` for Redis/SQLite to persist.
-- **Text & voice** — text messages and voice notes (transcribed via Gemini) are handled; other media (photos, stickers, video notes) are currently ignored.
+- **Node 22+** — uses the built-in `node:sqlite` (prints an ExperimentalWarning) and `@google/genai` v3, which both need Node 22.
+- **Drafts are in memory** — a restart drops drafts waiting for your approval; their buttons then say so.
+- **Media** — attachments over 15 MB are mentioned by name only. On Ollama only images reach vision models (e.g. gemma3); video/PDF need Gemini.
 - **Single instance** — long polling does not support multiple instances on the same token.
-- **SDK** — uses the now-deprecated `@google/generative-ai`; migration to `@google/genai` is planned.
 - **Local chat quality** — local models are markedly weaker at low-resource languages; see [honest limitations](#️-honest-limitations-of-local-chat).
 
 ## Roadmap
@@ -259,7 +289,11 @@ src/
 - [x] A personal facts / FAQ knowledge base
 - [x] Interactive owner control — manage contacts by DMing the bot
 - [x] Local model support (Ollama + whisper)
-- [ ] Draft-approval mode for important contacts
+- [x] Draft-approval mode for risky replies
+- [x] Persistent memory (SQLite) + per-contact summaries
+- [x] Learn from your own replies
+- [x] Photos, documents and video notes
+- [x] Calendar-aware availability
 
 ## Contributing
 
