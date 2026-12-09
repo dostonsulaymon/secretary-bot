@@ -1,4 +1,4 @@
-import { readFileSync } from "fs";
+import { loadJsonFile } from "../store/files";
 import { join } from "path";
 
 /**
@@ -25,16 +25,7 @@ interface VoiceProfile {
 }
 
 function loadVoiceProfile(): VoiceProfile {
-  for (const name of ["voice.json", "voice.example.json"]) {
-    try {
-      const raw = readFileSync(join(process.cwd(), name), "utf8");
-      return JSON.parse(raw) as VoiceProfile;
-    } catch {
-      // not found / unreadable — try the next candidate
-    }
-  }
-  console.warn("No voice.json or voice.example.json found — using base system prompt only.");
-  return {};
+  return loadJsonFile<VoiceProfile>("voice", {});
 }
 
 const profile = loadVoiceProfile();

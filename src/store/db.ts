@@ -43,6 +43,27 @@ db.exec(`
     updated_at INTEGER NOT NULL
   );
 
+  -- Replies held for the owner's approval (approve-before-send).
+  CREATE TABLE IF NOT EXISTS drafts (
+    id         TEXT PRIMARY KEY,
+    chat_key   TEXT    NOT NULL,
+    label      TEXT    NOT NULL,
+    incoming   TEXT    NOT NULL,
+    reply      TEXT    NOT NULL,
+    reason     TEXT    NOT NULL,
+    started_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    delivery   TEXT    NOT NULL,
+    status     TEXT    NOT NULL CHECK (status IN ('pending', 'sent', 'skipped', 'superseded', 'stale', 'expired'))
+  );
+  CREATE INDEX IF NOT EXISTS drafts_chat_status ON drafts (chat_key, status);
+
+  -- Small key/value state that must survive restarts (e.g. last digest day).
+  CREATE TABLE IF NOT EXISTS kv (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+  );
+
   -- Exchanges where the owner answered a contact by hand: candidate voice examples.
   CREATE TABLE IF NOT EXISTS learned_examples (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,3 +75,14 @@ db.exec(`
     ts       INTEGER NOT NULL
   );
 `);
+
+const getKv = db.prepare("SELECT v FROM kv WHERE k = ?");
+const putKv = db.prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v");
+
+export function kvGet(k: string): string | undefined {
+  return (getKv.get(k) as { v: string } | undefined)?.v;
+}
+
+export function kvSet(k: string, v: string): void {
+  putKv.run(k, v);
+}

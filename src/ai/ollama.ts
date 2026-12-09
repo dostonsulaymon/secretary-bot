@@ -41,6 +41,8 @@ async function chat(
   { temperature, json }: ChatOptions,
 ): Promise<string> {
   const res = await fetch(`${BASE_URL}/api/chat`, {
+    // Cold loads take ~70s; without a cap a hung Ollama holds a chat for 5 min per retry.
+    signal: AbortSignal.timeout(150_000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

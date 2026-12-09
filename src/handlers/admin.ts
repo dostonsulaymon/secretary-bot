@@ -16,6 +16,7 @@ import {
   addFact,
   addFaq,
   removeKnowledge,
+  findKnowledge,
   clearKnowledge,
   listFacts,
   listFaq,
@@ -111,8 +112,9 @@ function extractAtUsername(text: string): string | null {
   return m ? m[0] : null;
 }
 
+// The whole message must be the yes: "ok thanks" or "yes, but…" must not commit a wipe.
 function isAffirmative(t: string): boolean {
-  return /^(y|yes|yeah|yep|yup|sure|ok|okay|save|do it|confirm|ha|ha'?a|да|давай)\b/i.test(t.trim());
+  return /^(y|yes|yeah|yep|yup|sure|ok|okay|save|do it|confirm|ha|ha'?a|да|давай)[\s.!]*$/i.test(t.trim());
 }
 function isNegative(t: string): boolean {
   return /^(n|no|nope|cancel|stop|don'?t|nah|bekor|yo'?q|нет|отмена)\b/i.test(t.trim());
@@ -315,6 +317,18 @@ async function handleKnowledge(ctx: Context, ownerId: number, cmd: ParsedCommand
     case "delete": {
       if (!cmd.match) {
         await ctx.reply("What should I forget? e.g. \"forget the fact about weekends\".");
+        return;
+      }
+      const hits = findKnowledge(cmd.match);
+      if (hits.length > 1) {
+        // A loose match ("doston") can hit every fact; never delete several without a yes.
+        const match = cmd.match;
+        pending.set(ownerId, {
+          commit: () => `🗑️ Removed ${removeKnowledge(match).length} item(s).`,
+        });
+        await ctx.reply(
+          `"${match}" matches ${hits.length} items:\n${hits.map((r) => `• ${r}`).join("\n")}\n\nRemove all of them? (yes/no)`,
+        );
         return;
       }
       const removed = removeKnowledge(cmd.match);

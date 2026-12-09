@@ -2,6 +2,7 @@ import { Bot } from "grammy";
 import { generateJson } from "../ai";
 import { readDay, localDay, type ActivityEntry } from "../store/activity";
 import { OWNER_TIMEZONE } from "../profile/schedule";
+import { kvGet, kvSet } from "../store/db";
 
 /**
  * Nightly digest: once a day at DIGEST_HOUR (owner's timezone), DM the owner a
@@ -35,6 +36,18 @@ function currentLocalHour(): number {
   return Number(formatted) || 0;
 }
 
+const timeFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: OWNER_TIMEZONE,
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+/** Models sometimes answer "none" or an object where a list was asked for. */
+function asList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [];
+}
+
 interface Extraction {
   commitments?: string[];
   followups?: string[];
@@ -46,7 +59,7 @@ async function extractObligations(entries: ActivityEntry[]): Promise<Extraction 
   const log = outbound
     .map((e) => {
       const who = e.username ? `@${e.username}` : `id ${e.chatId}`;
-      const t = new Date(e.ts).toISOString().slice(11, 16);
+      const t = timeFmt.format(new Date(e.ts)); // owner-local, not UTC
       return `[${t}] to ${who}: ${e.text.slice(0, 300)}`;
     })
     .join("\n");
@@ -80,6 +93,8 @@ export async function sendDailyReport(bot: Bot): Promise<void> {
   const takeovers = entries.filter((e) => e.dir === "takeover").length;
 
   const extraction = await extractObligations(entries);
+  const commitments = asList(extraction?.commitments);
+  const followups = asList(extraction?.followups);
 
   const lines = [
     `📊 Secretary report — ${day} (${OWNER_TIMEZONE})`,
@@ -87,12 +102,8 @@ export async function sendDailyReport(bot: Bot): Promise<void> {
     people.length ? `• People: ${people.slice(0, 8).join(", ")}${people.length > 8 ? ` +${people.length - 8} more` : ""}` : null,
     fails ? `• ⚠️ ${fails} failed reply(ies)` : null,
     takeovers ? `• 🙋 You took over ${takeovers} time(s)` : null,
-    extraction?.commitments?.length
-      ? `• 💬 Commitments made:\n${extraction.commitments.map((c) => `   - ${c}`).join("\n")}`
-      : null,
-    extraction?.followups?.length
-      ? `• 🔔 Worth following up:\n${extraction.followups.map((c) => `   - ${c}`).join("\n")}`
-      : null,
+    commitments.length ? `• 💬 Commitments made:\n${commitments.map((c) => `   - ${c}`).join("\n")}` : null,
+    followups.length ? `• 🔔 Worth following up:\n${followups.map((c) => `   - ${c}`).join("\n")}` : null,
   ].filter(Boolean);
 
   try {
@@ -105,12 +116,14 @@ export async function sendDailyReport(bot: Bot): Promise<void> {
 /** Check once a minute; fire the digest when the owner's local hour matches. */
 export function startDailyDigest(bot: Bot): void {
   if (!DIGEST_ENABLED) return;
-  let lastFiredDay: string | null = null;
   const timer = setInterval(() => {
     const day = localDay();
-    if (currentLocalHour() === DIGEST_HOUR && lastFiredDay !== day) {
-      lastFiredDay = day; // set first so a slow report can't double-fire
-      void sendDailyReport(bot);
+    // Persisted, so a restart during DIGEST_HOUR can't send the digest twice.
+    if (currentLocalHour() === DIGEST_HOUR && kvGet("digest_last_day") !== day) {
+      kvSet("digest_last_day", day); // set first so a slow report can't double-fire
+      // Detached and outside grammY's error boundary: an unhandled rejection here
+      // would kill the process (and pm2 would restart it into the same failure).
+      sendDailyReport(bot).catch((err) => console.error("Daily digest failed:", err));
     }
   }, 60_000);
   timer.unref?.(); // never keep the process alive just for this

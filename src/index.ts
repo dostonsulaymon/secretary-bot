@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { Bot } from "grammy";
-import { registerBusinessHandlers, refreshConnections } from "./handlers/business";
+import { registerBusinessHandlers, refreshConnections, remindPendingDrafts } from "./handlers/business";
 import { registerDirectHandlers } from "./handlers/direct";
 import { registerApprovalHandlers } from "./handlers/approval";
 import { registerLearnHandlers } from "./handlers/learn";
@@ -44,6 +44,8 @@ async function main(): Promise<void> {
 
   // Connections and history live in SQLite now; re-sync rights changed while we were down.
   await refreshConnections(bot.api);
+  // Replies that were waiting for approval when the bot stopped are DM'd again.
+  await remindPendingDrafts(bot.api);
 
   console.log("Starting Secretary Mode bot…");
   await bot.start({

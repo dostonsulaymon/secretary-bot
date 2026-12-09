@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "fs";
+import { loadJsonFile, writeJsonAtomic } from "../store/files";
 import { join } from "path";
 
 /**
@@ -18,19 +18,9 @@ interface FactsFile {
   faq?: FaqEntry[];
 }
 
-const FACTS_PATH = join(process.cwd(), "facts.json");
 
 function loadFactsFile(): FactsFile {
-  for (const name of ["facts.json", "facts.example.json"]) {
-    try {
-      const raw = readFileSync(join(process.cwd(), name), "utf8");
-      return JSON.parse(raw) as FactsFile;
-    } catch {
-      // not found / unreadable — try the next candidate
-    }
-  }
-  console.warn("No facts file found — the bot will deflect factual questions.");
-  return {};
+  return loadJsonFile<FactsFile>("facts", {});
 }
 
 const file = loadFactsFile();
@@ -87,6 +77,18 @@ export function addFaq(question: string, answer: string): void {
 }
 
 /** Remove any fact or FAQ entry whose text contains `match` (case-insensitive). Returns what was removed. */
+/** What removeKnowledge(match) would remove, without removing it. */
+export function findKnowledge(match: string): string[] {
+  const needle = match.trim().toLowerCase();
+  if (!needle) return [];
+  return [
+    ...facts.filter((f) => f.toLowerCase().includes(needle)),
+    ...faq
+      .filter((e) => e.q.toLowerCase().includes(needle) || e.a.toLowerCase().includes(needle))
+      .map((e) => `FAQ: "${e.q}"`),
+  ];
+}
+
 export function removeKnowledge(match: string): string[] {
   const needle = match.trim().toLowerCase();
   if (!needle) return [];
@@ -121,5 +123,5 @@ export function clearKnowledge(): { facts: number; faq: number } {
 }
 
 function persist(): void {
-  writeFileSync(FACTS_PATH, JSON.stringify({ facts, faq }, null, 2) + "\n", "utf8");
+  writeJsonAtomic("facts", { facts, faq });
 }

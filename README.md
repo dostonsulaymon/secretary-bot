@@ -277,7 +277,7 @@ src/
 ## Limitations
 
 - **Node 22+** — uses the built-in `node:sqlite` (prints an ExperimentalWarning) and `@google/genai` v3, which both need Node 22.
-- **Drafts are in memory** — a restart drops drafts waiting for your approval; their buttons then say so.
+- **Drafts survive restarts** — they're stored in SQLite and re-sent to you when the bot boots.
 - **Media** — attachments over 15 MB are mentioned by name only. On Ollama only images reach vision models (e.g. gemma3); video/PDF need Gemini.
 - **Single instance** — long polling does not support multiple instances on the same token.
 - **Local chat quality** — local models are markedly weaker at low-resource languages; see [honest limitations](#️-honest-limitations-of-local-chat).

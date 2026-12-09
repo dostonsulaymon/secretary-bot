@@ -1,5 +1,4 @@
-import { readFileSync, writeFileSync } from "fs";
-import { join } from "path";
+import { loadJsonFile, writeJsonAtomic } from "./files";
 
 /**
  * Remembers which managed chats we've already talked to, so a first message can be
@@ -11,16 +10,10 @@ interface KnownChatsFile {
   chats?: string[];
 }
 
-const PATH = join(process.cwd(), "known_chats.json");
 
 function load(): Set<string> {
-  try {
-    const raw = readFileSync(PATH, "utf8");
-    const file = JSON.parse(raw) as KnownChatsFile;
-    return new Set(file.chats ?? []);
-  } catch {
-    return new Set();
-  }
+  // No example file for this one: absent → empty set; corrupt → refuse to start.
+  return new Set(loadJsonFile<KnownChatsFile>("known_chats", {}).chats ?? []);
 }
 
 const known = load();
@@ -36,5 +29,5 @@ export function markChatKnown(key: string): void {
 }
 
 function persist(): void {
-  writeFileSync(PATH, JSON.stringify({ chats: [...known] }, null, 2) + "\n", "utf8");
+  writeJsonAtomic("known_chats", { chats: [...known] });
 }

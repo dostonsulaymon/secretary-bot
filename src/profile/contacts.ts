@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "fs";
+import { loadJsonFile, writeJsonAtomic } from "../store/files";
 import { join } from "path";
 
 /**
@@ -30,19 +30,9 @@ interface ContactsFile {
   contacts?: Record<string, Contact>;
 }
 
-const CONTACTS_PATH = join(process.cwd(), "contacts.json");
 
 function loadContactsFile(): ContactsFile {
-  for (const name of ["contacts.json", "contacts.example.json"]) {
-    try {
-      const raw = readFileSync(join(process.cwd(), name), "utf8");
-      return JSON.parse(raw) as ContactsFile;
-    } catch {
-      // not found / unreadable — try the next candidate
-    }
-  }
-  console.warn("No contacts file found — starting with an empty contact book.");
-  return {};
+  return loadJsonFile<ContactsFile>("contacts", {});
 }
 
 const file = loadContactsFile();
@@ -149,5 +139,5 @@ function stripEmpty(obj: Contact): Contact {
 
 function persist(): void {
   const out: ContactsFile = { ...(defaults ? { default: defaults } : {}), contacts };
-  writeFileSync(CONTACTS_PATH, JSON.stringify(out, null, 2) + "\n", "utf8");
+  writeJsonAtomic("contacts", out);
 }
