@@ -4,6 +4,35 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — 2026-12-09 five upgrades
+
+### Added
+- **Bursts**: a reply can go out as two or three short messages with typing in between (`[[NEXT]]`, `BURST_REPLIES`).
+- **Promise tracker**: promises made from the owner's account (by the bot or by hand) are recorded, pinged 30 minutes before they're due, listed each morning, shown to the model, and closed when kept (`/promises`, `PROMISES_ENABLED`, `PROMISE_HOUR`).
+- **Urgent wake-up**: a real emergency is held, rings the owner through quiet hours and comes back after 10 minutes.
+- **Catch me up**: `/brief @user` or the Manage Bot panel button gives a handover of a chat the bot has been answering.
+- **Voice import**: learn voice and per-person examples from a Telegram Desktop JSON export, sent to the bot or via `scripts/import-export.ts`, with a preview before saving.
+- `npm run verify` — the offline pipeline check (fake Telegram, model and calendar) now lives in the repo as `scripts/verify.ts`.
+- `scripts/eval-judges.ts` + `evals/judges.json` — real-model accuracy check for the urgency and promise judgements.
+
+### Changed
+- README rewritten: what the bot does and what it will not do, a safe first try, privacy and disclosure sections, an illustration and a flow diagram; claims the code can't guarantee were removed and stale setup steps fixed.
+- In quiet hours every DM to the owner is silent except an urgent draft; urgency is judged before the night gap and for replies held by a fixed rule.
+- Each bubble of a burst counts toward the per-chat cap; the Send button no longer blocks other updates while a burst is typed.
+- Chats set to `off`: edited messages are ignored and a reply already waiting is dropped.
+
+### Security
+- Voice import: general examples keep only the owner's own short lines; a file belonging to another account is refused; stored text is single-line; the preview shows every line that will be saved.
+- Urgent alerts have a sound budget (per chat and per night), so alarming messages can't be used to wake the owner repeatedly.
+- A promise is recorded only when the owner-side text contains the words that make it; promise notes reach the model as quoted records, and old ones stop steering replies.
+- Catch-me-up summaries mark contact claims as claims and never advise paying or opening links on a contact's word.
+
+### Fixed (found by review before release)
+- An emergency from a drafts-only contact, a late message or a capped chat did not ring; a follow-up message dropped the urgent flag.
+- A burst that failed part-way told nobody; history could be out of order when the owner wrote mid-burst.
+- Duplicate promises, promises from night acknowledgements and slot offers, "Tomorrow" overwriting the promised date, two-word promises ("ertaga yuboraman") never checked.
+- `[[NEXT]]` could appear in follow-up nudges; token variants and stray control tokens are now split or held.
+
 ## [Unreleased] — 2026-12-09 review round
 
 ### Security

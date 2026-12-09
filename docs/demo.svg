@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 546" width="900" height="546" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-label="Illustration: on the left, a Telegram chat in Uzbek where the bot answers as the owner in two short messages and a price question gets no answer yet; on the right, the owner's private chat with the bot showing a held draft that quotes a price with buttons, a promise reminder and an urgent alert.">
+  <rect width="900" height="546" rx="18" fill="#0e1621"/>
+
+  <!-- ── Left: what your contact sees ── -->
+  <text x="40" y="38" fill="#6c7883" font-size="12" letter-spacing="1.5">WHAT THEY SEE</text>
+  <rect x="24" y="52" width="410" height="348" rx="14" fill="#17212b"/>
+  <circle cx="56" cy="84" r="16" fill="#3a6ea5"/>
+  <text x="56" y="89" fill="#fff" font-size="14" font-weight="600" text-anchor="middle">A</text>
+  <text x="82" y="81" fill="#fff" font-size="15" font-weight="600">Aziz</text>
+  <text x="82" y="98" fill="#6c7883" font-size="12">chatting with you</text>
+  <line x1="24" y1="112" x2="434" y2="112" stroke="#0e1621" stroke-width="2"/>
+
+  <rect x="40" y="126" width="212" height="36" rx="12" fill="#182533"/>
+  <text x="54" y="149" fill="#e4ecf2" font-size="14">salom, ertaga boʻshmisiz?</text>
+  <text x="258" y="156" fill="#6c7883" font-size="11">14:02</text>
+  <text x="44" y="178" fill="#6c7883" font-size="11" font-style="italic">hi, are you free tomorrow?</text>
+
+  <text x="418" y="200" fill="#6c7883" font-size="11" text-anchor="end">typing…</text>
+  <rect x="346" y="208" width="72" height="36" rx="12" fill="#2b5278"/>
+  <text x="360" y="231" fill="#fff" font-size="14">salom!</text>
+  <rect x="153" y="249" width="265" height="36" rx="12" fill="#2b5278"/>
+  <text x="167" y="272" fill="#fff" font-size="14">ertaga bandroqman, nima gap edi?</text>
+  <text x="418" y="301" fill="#6c7883" font-size="11" font-style="italic" text-anchor="end">hi! · tomorrow's fairly full, what's up?</text>
+  <text x="418" y="318" fill="#5fa8e8" font-size="11" text-anchor="end">↑ two short messages, the way you text</text>
+
+  <rect x="40" y="334" width="190" height="36" rx="12" fill="#182533"/>
+  <text x="54" y="357" fill="#e4ecf2" font-size="14">logotip qancha turadi?</text>
+  <text x="236" y="364" fill="#6c7883" font-size="11">14:05</text>
+  <text x="44" y="386" fill="#6c7883" font-size="11" font-style="italic">how much does a logo cost?</text>
+
+  <!-- A note for the reader, outside the chat: Aziz does not see this. -->
+  <rect x="24" y="416" width="410" height="84" rx="12" fill="none" stroke="#e0a030" stroke-dasharray="5 4"/>
+  <text x="42" y="450" fill="#e0a030" font-size="13" font-weight="600">⏸ Aziz sees nothing yet</text>
+  <text x="42" y="471" fill="#b9c4cd" font-size="12">A price is yours to give. The draft is waiting in your DM →</text>
+
+  <text x="229" y="524" fill="#6c7883" font-size="12" text-anchor="middle">Replies arrive from your own account.</text>
+
+  <!-- ── Right: what you see ── -->
+  <text x="482" y="38" fill="#6c7883" font-size="12" letter-spacing="1.5">WHAT YOU SEE</text>
+  <rect x="466" y="52" width="410" height="448" rx="14" fill="#17212b"/>
+  <circle cx="498" cy="84" r="16" fill="#7b5cd6"/>
+  <text x="498" y="89" fill="#fff" font-size="14" text-anchor="middle">🤖</text>
+  <text x="524" y="81" fill="#fff" font-size="15" font-weight="600">Your secretary</text>
+  <text x="524" y="98" fill="#6c7883" font-size="12">private chat with the bot</text>
+  <line x1="466" y1="112" x2="876" y2="112" stroke="#0e1621" stroke-width="2"/>
+
+  <!-- held draft -->
+  <rect x="482" y="124" width="378" height="196" rx="12" fill="#182533"/>
+  <text x="496" y="147" fill="#fff" font-size="13" font-weight="600">📝 Holding a reply to @aziz — quotes a price</text>
+  <text x="496" y="167" fill="#6c7883" font-size="12">They wrote:</text>
+  <text x="496" y="183" fill="#e4ecf2" font-size="13">logotip qancha turadi?</text>
+  <text x="496" y="197" fill="#6c7883" font-size="11" font-style="italic">how much does a logo cost?</text>
+  <text x="496" y="217" fill="#6c7883" font-size="12">I'd reply:</text>
+  <text x="496" y="233" fill="#e4ecf2" font-size="13">logotip 3 mln soʻmdan boshlanadi</text>
+  <text x="496" y="247" fill="#6c7883" font-size="11" font-style="italic">a logo starts from 3 million soʻm</text>
+  <g font-size="12" fill="#fff" text-anchor="middle">
+    <rect x="496" y="258" width="112" height="24" rx="6" fill="#2b5278"/><text x="552" y="274">✅ Send</text>
+    <rect x="614" y="258" width="112" height="24" rx="6" fill="#2b5278"/><text x="670" y="274">✏️ Edit</text>
+    <rect x="732" y="258" width="114" height="24" rx="6" fill="#2b5278"/><text x="789" y="274">🙋 I'll answer</text>
+    <rect x="496" y="286" width="112" height="20" rx="6" fill="#22303d"/><text x="552" y="300" font-size="11">✂️ Shorter</text>
+    <rect x="614" y="286" width="112" height="20" rx="6" fill="#22303d"/><text x="670" y="300" font-size="11">🤝 Warmer</text>
+    <rect x="732" y="286" width="114" height="20" rx="6" fill="#22303d"/><text x="789" y="300" font-size="11">💡 Hint</text>
+  </g>
+
+  <!-- promise reminder -->
+  <rect x="482" y="330" width="378" height="80" rx="12" fill="#182533"/>
+  <text x="496" y="352" fill="#fff" font-size="13" font-weight="600">⏰ You promised @aziz:</text>
+  <text x="496" y="370" fill="#e4ecf2" font-size="13">send the price list — in 30 min</text>
+  <g font-size="12" fill="#fff" text-anchor="middle">
+    <rect x="496" y="380" width="112" height="22" rx="6" fill="#2b5278"/><text x="552" y="395">✅ Done</text>
+    <rect x="614" y="380" width="112" height="22" rx="6" fill="#22303d"/><text x="670" y="395">⏰ Tomorrow</text>
+    <rect x="732" y="380" width="114" height="22" rx="6" fill="#22303d"/><text x="789" y="395">✖️ Drop</text>
+  </g>
+
+  <!-- urgent -->
+  <rect x="482" y="420" width="378" height="70" rx="12" fill="#2a1a1d" stroke="#e05555"/>
+  <text x="496" y="442" fill="#ff8080" font-size="13" font-weight="600">🚨 URGENT — @sardor needs you now</text>
+  <text x="496" y="460" fill="#e4ecf2" font-size="13">I have not answered.</text>
+  <text x="496" y="479" fill="#b9c4cd" font-size="12">02:14 · alert with sound, even in quiet hours</text>
+
+  <text x="671" y="524" fill="#6c7883" font-size="12" text-anchor="middle">Anything that commits you waits for your tap.</text>
+</svg>

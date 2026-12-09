@@ -17,10 +17,12 @@ You can expect an initial response within a few days.
 
 ## Handling secrets & personal data
 
-- `TELEGRAM_BOT_TOKEN` and `GEMINI_API_KEY` live in `.env`, which is **gitignored**. Never commit them.
-- `voice.json`, `contacts.json`, and `facts.json` hold personal data and are **gitignored**. Only the `*.example.json` templates are tracked.
-- If a token is ever exposed (e.g. pasted in an issue), **revoke and rotate it immediately** — BotFather for the Telegram token, Google AI Studio for the Gemini key.
+- `TELEGRAM_BOT_TOKEN`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and `CALENDAR_ICS_URL` live in `.env`, which is **gitignored**. Never commit them. The calendar address works like a password: anyone who has it can read your calendar.
+- `voice.json`, `contacts.json`, `facts.json` and `resources.json` hold personal data and are **gitignored**. Only the `*.example.json` / `*.sample.json` templates are tracked.
+- `data/` is **gitignored** too. It holds `secretary.db` (every message in the chats the bot handles, drafts, promises, leads) and the daily activity logs, in plain text and not encrypted. Anyone who can read that folder can read those chats, so keep it on a machine and a disk you trust.
+- If a token is ever exposed (e.g. pasted in an issue), **revoke and rotate it immediately**: BotFather for the Telegram token, the Anthropic Console for the Claude key, Google AI Studio for the Gemini key, and Google Calendar's "Reset" for the secret iCal address.
 - The bot only receives messages after connection; it has no access to prior chat history (Telegram Bot API limitation).
+- What is sent to a model provider and what stays on your machine is listed under [Privacy](README.md#privacy) in the README.
 
 ## Scope
 

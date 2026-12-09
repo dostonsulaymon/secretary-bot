@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy this to voice.json and replace with YOUR real Telegram messages. Examples teach style far better than instructions — paste 15-20 of your actual replies. The closer to how you really text, the more it sounds like you.",
+  "_comment": "Format sample only: the bot does not read this file, and these lines are invented. Your real voice.json is written by the Telegram-export import or /setup (see the README). If you write voice.json by hand, use this shape with YOUR real messages.",
   "style": {
     "length": "short — usually 1-2 sentences, like a real text",
     "emoji": "rarely, only when you genuinely would",
