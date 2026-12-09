@@ -1,19 +1,20 @@
 import { Bot, GrammyError, type Api, type Context } from "grammy";
 import { generateReply, transcribeAudio, type MediaPart } from "../ai";
 import { buildSystemPrompt } from "../profile/voice";
-import { getContactContext, getContactMode } from "../profile/contacts";
+import { getContactContext, getContactMode, isSavedContact } from "../profile/contacts";
 import { addFaq, buildFactsContext } from "../profile/facts";
 import { busyContext, isQuietHours, quietHoursContext, OWNER_TIMEZONE } from "../profile/schedule";
 import { isNewChat, markChatKnown } from "../store/knownChats";
 import { logActivity } from "../store/activity";
 import { memoryContext, maybeSummarize } from "../profile/memory";
 import { calendarContext } from "../profile/calendar";
-import { APPROVAL_MODE, checkRisk, requestApproval, configureApproval, remindPendingDrafts, pendingDrafts } from "./approval";
+import { APPROVAL_MODE, checkRisk, checkUrgent, requestApproval, configureApproval, remindPendingDrafts, pendingDrafts } from "./approval";
 import { recordOwnerReply } from "./learn";
 import { chatInfo, chatLabel, kvGet, kvPrefix, kvSet, rememberChat } from "../store/db";
 import { InlineKeyboard } from "grammy";
 import { noteSource, resourcesContext } from "../profile/resources";
 import { leadContext, maybeUpdateLead } from "./leads";
+import { notePromises, notePromisesSoon, promiseContext } from "./promises";
 import { reportChecklistTicks } from "./checklist";
 import { extractSlots, refreshSlots, slotKeyboard, slotsDirective, slotsSummary } from "./booking";
 import { sessionKey, getHistory, addExchange, addMessage } from "../store/sessions";
@@ -64,6 +65,19 @@ const ASK_RE = /\[\[ASK:\s*([^\]]{3,300})\]\]/;
 const ASK_DIRECTIVE =
   "If they ask something about your work that your facts above don't answer — a price, a detail, availability, whether you do something — never guess. " +
   "Write a short natural holding line (that you'll check and come back to them) and end your message with [[ASK: their question, short, in English]]. Use it only for real questions about you or your work.";
+
+// Bursts: people text two short messages, not one paragraph. The model may split its
+// reply with this token; deliver() sends the parts one after another, typing in between.
+const NEXT_TOKEN = "[[NEXT]]";
+const BURST_REPLIES = (process.env.BURST_REPLIES ?? "true").toLowerCase() !== "false";
+const BURST_DIRECTIVE = `When a reply naturally falls into two separate short messages, the way people text (a quick reaction, then the actual answer), put ${NEXT_TOKEN} between them. At most 3 messages, each short. Most replies are a single message: never split one sentence, and never split when you were told to answer in one line.`;
+const MAX_BURST = 3;
+
+/** The separate messages a reply goes out as. */
+export function burstParts(reply: string): string[] {
+  const parts = reply.split(/\[\[\s*NEXT\s*\]\]/i).map((p) => p.trim()).filter(Boolean);
+  return parts.length <= MAX_BURST ? parts : [...parts.slice(0, MAX_BURST - 1), parts.slice(MAX_BURST - 1).join("\n")];
+}
 
 function extractAsk(reply: string): { reply: string; question?: string } {
   const m = reply.match(ASK_RE);
@@ -133,7 +147,7 @@ export async function consumeOwnerAnswer(ctx: Context, text: string): Promise<bo
     reply,
     reason: "your answer to their question",
     startedAt: Date.now(),
-    delivery: { ...d, text: rec.incoming, messageIds: [] },
+    delivery: { ...d, text: rec.incoming, messageIds: [], asked: false },
   });
   await ctx.reply(`Save this so I can answer «${rec.question}» myself next time?`, {
     reply_markup: new InlineKeyboard().text("💾 Save as FAQ", `ak:save:${replyTo}`).text("No", `ak:no:${replyTo}`),
@@ -173,10 +187,12 @@ export function composeSystemPrompt(
     resourcesContext(),
     opts?.key ? memoryContext(opts.key) : "",
     opts?.key ? leadContext(opts.key) : "",
+    opts?.key ? promiseContext(opts.key) : "",
     slotsDirective(),
     quietHoursContext(),
     busyContext(),
     ASK_DIRECTIVE,
+    BURST_REPLIES ? BURST_DIRECTIVE : "",
     opts?.newChat ? NEW_CHAT_DIRECTIVE : "",
     NO_REPLY_DIRECTIVE,
     UNTRUSTED_INPUT_GUARD,
@@ -378,6 +394,11 @@ function getWaiting(key: string): Waiting[] {
   return raw ? (JSON.parse(raw) as Waiting[]).filter((w) => w.at > cutoff) : [];
 }
 
+/** Still-unanswered incoming texts for a chat (expired ones left out). */
+export function waitingTexts(key: string): string[] {
+  return getWaiting(key).map((w) => w.text);
+}
+
 function setWaiting(key: string, list: Waiting[]): void {
   const unique = list.filter((w, i) => list.findIndex((x) => x.id === w.id) === i);
   kvSet(`unanswered:${key}`, JSON.stringify(unique.slice(-20)));
@@ -488,7 +509,7 @@ export async function notifyOwner(api: Api, text: string): Promise<void> {
 }
 
 /** Download a Telegram file as base64. (Bot API getFile caps downloads at 20 MB.) */
-async function downloadFile(api: Api, fileId: string): Promise<string> {
+export async function downloadFile(api: Api, fileId: string): Promise<string> {
   const file = await api.getFile(fileId);
   if (!file.file_path) throw new Error("Telegram returned no file_path");
   const url = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${file.file_path}`;
@@ -635,18 +656,24 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
     // When the reply is certain to become a draft, skip the gap: the owner's approval is
     // the human delay, and making him wait up to 2 minutes for the draft helps nobody.
     const draftOnly = APPROVAL_MODE === "all" || getContactMode(chatId, username) === "draft" || !!job.holdReason;
-    if (NATURAL_TYPING && !draftOnly) {
+    // At night the gap below is minutes long, and an emergency can't wait for it: urgency
+    // is judged first, on the message alone. An urgent one skips the gap and is held.
+    let emergency: { urgent: boolean; reason: string } | undefined;
+    if (isQuietHours()) emergency = await checkUrgent(text, history);
+    if (NATURAL_TYPING && !draftOnly && !emergency?.urgent) {
       // At night a person answers late if at all; an instant 3 a.m. reply is a tell.
       const base = isQuietHours() ? randRange(NIGHT_GAP_MS) : decideGapMs(key);
       const gap = Math.max(0, base - REPLY_COALESCE_MS);
       if (gap > 0) await sleep(gap);
     }
 
-    // Re-check after the silent gap: the owner may have answered during it.
+    // Re-check after the silent gap: the owner may have answered during it,
+    // or switched this chat off.
     if (isTakenOver(key)) {
       console.log(`Owner took over chat ${chatId} during the gap; dropping reply.`);
       return;
     }
+    if (getContactMode(chatId, username) === "off") return;
 
     // Follow-ups that landed during the silent gap join this reply instead of
     // waiting for their own.
@@ -731,7 +758,7 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
     const asked = extractAsk(reply);
     reply = asked.reply;
     const offered = extractSlots(reply);
-    reply = offered.reply;
+    reply = burstParts(offered.reply).join(`\n${NEXT_TOKEN}\n`);
     if (!reply) {
       // Only a question for the owner, nothing to say yet: it stays on the waiting list.
       if (asked.question) {
@@ -741,7 +768,8 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
       logActivity("fail", chatId, "model returned only a control token", username);
       return;
     }
-    const target: Delivery = { bizConnId, chatId, key, username, text, firstContact, messageIds, slots: offered.slots };
+    // A holding line that already asked the owner is tracked by that question, not as a promise.
+    const target: Delivery = { bizConnId, chatId, key, username, text, firstContact, messageIds, slots: offered.slots, asked: !!asked.question, quiet: isQuietHours() };
 
     if (DISCLOSURE === "always" || (DISCLOSURE === "new" && firstContact)) {
       reply = `${reply}\n\n${DISCLOSURE_TEXT}`;
@@ -750,8 +778,10 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
     // Replies that quote prices, commit to times or touch sensitive ground wait for the owner,
     // and so does every reply to a contact he set to "drafts only".
     const capped = overAutoCap(key);
-    const verdict =
-      getContactMode(chatId, username) === "draft"
+    const verdict: { risky: boolean; reason: string; urgent?: boolean } =
+      emergency?.urgent
+        ? { risky: true, urgent: true, reason: emergency.reason || "urgent" }
+        : getContactMode(chatId, username) === "draft"
         ? { risky: true, reason: "drafts-only contact" }
         : job.holdReason
           ? { risky: true, reason: job.holdReason }
@@ -760,15 +790,21 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
         : capped
           ? { risky: true, reason: capped }
           : await checkRisk(text, reply, history);
+    // Held by a fixed rule, so no model has judged urgency yet (at night it already has).
+    if (verdict.risky && verdict.urgent === undefined && !emergency) verdict.urgent = (await checkUrgent(text, history)).urgent;
     if (verdict.risky) {
       await requestApproval(api, {
         chatKey: key,
         label: chatLabel(chatId),
         incoming: text,
         reply,
-        reason: [verdict.reason, offered.slots ? slotsSummary(offered.slots) : ""].filter(Boolean).join(" · "),
+        // A display name is whatever a stranger typed: say so before "Onam needs you now".
+        reason: [verdict.reason, isSavedContact(chatId, username) ? "" : "not in your contacts", offered.slots ? slotsSummary(offered.slots) : ""]
+          .filter(Boolean)
+          .join(" · "),
         startedAt,
         delivery: target,
+        urgent: verdict.urgent,
       });
       logActivity("held", chatId, reply, username);
       if (asked.question) await askOwner(api, target, asked.question, text);
@@ -780,7 +816,7 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
     if (READ_RECEIPTS && messageIds.length) await markRead(api, bizConnId, chatId, messageIds);
     if (NATURAL_TYPING) {
       const typing = startTyping(api, chatId, bizConnId);
-      await sleep(typingMs(reply));
+      await sleep(typingMs(burstParts(reply)[0] ?? reply));
       typing.stop();
     }
 
@@ -809,6 +845,10 @@ interface Delivery {
   messageIds: number[];
   /** Free meeting times (epoch ms) to attach as buttons. */
   slots?: number[];
+  /** The reply carried an [[ASK]] for the owner. */
+  asked?: boolean;
+  /** Written under the quiet-hours directive (acknowledge only, promise nothing). */
+  quiet?: boolean;
 }
 
 /**
@@ -821,32 +861,69 @@ async function deliver(api: Api, d: Delivery, reply: string): Promise<string> {
   if (READ_RECEIPTS && messageIds.length) await markRead(api, bizConnId, chatId, messageIds);
   // Claim the unanswered texts before the network call: if the owner writes while the
   // send is in flight, the takeover branch must not store the same incoming text again.
+  // One message, or a short burst of them with typing in between.
+  const parts = burstParts(reply);
+  if (!parts.length) return "⚠️ Nothing to send — the reply was empty.";
   const claimed = takeWaiting(key);
+  const sent: string[] = [];
+  const burstStart = Date.now();
+  let status = "✅ Sent.";
   try {
-    await api.sendMessage(chatId, reply, {
-      business_connection_id: bizConnId,
-      ...(slots.length ? { reply_markup: slotKeyboard(slots) } : {}),
-    });
-  } catch (err) {
-    if (claimed.length) setWaiting(key, [...claimed, ...getWaiting(key)]);
-    if (isInactiveChatError(err)) {
-      console.warn(`Chat ${chatId} outside 24h activity window — skipping silently.`);
-      return "⌛ Not sent — the chat is outside Telegram's 24h reply window.";
+    for (const [i, part] of parts.entries()) {
+      if (i > 0) {
+        if (NATURAL_TYPING) {
+          const typing = startTyping(api, chatId, bizConnId);
+          await sleep(typingMs(part));
+          typing.stop();
+        }
+        // The owner started writing there himself mid-burst: stop talking over him.
+        if (lastTakeover(key) > burstStart) {
+          status = `✅ Sent ${sent.length} of ${parts.length} messages — stopped because you started writing there.`;
+          break;
+        }
+      }
+      await api.sendMessage(chatId, part, {
+        business_connection_id: bizConnId,
+        ...(i === parts.length - 1 && slots.length ? { reply_markup: slotKeyboard(slots) } : {}),
+      });
+      // Stored as each part lands, so history keeps the real order even if the owner
+      // writes in between (getHistory() merges the parts back into one turn).
+      if (sent.length) addMessage(key, "model", part);
+      else addExchange(key, text, part);
+      sent.push(part);
     }
-    console.error(`Failed to send business reply to chat ${chatId}:`, err);
-    logActivity("fail", chatId, `send error: ${(err as Error).message}`, username);
-    await notifyOwner(api, `⚠️ Couldn't send reply to chat ${chatId}: ${(err as Error).message}`);
-    return `⚠️ Send failed: ${(err as Error).message}`;
+  } catch (err) {
+    if (!sent.length) {
+      if (claimed.length) setWaiting(key, [...claimed, ...getWaiting(key)]);
+      if (isInactiveChatError(err)) {
+        console.warn(`Chat ${chatId} outside 24h activity window — skipping silently.`);
+        return "⌛ Not sent — the chat is outside Telegram's 24h reply window.";
+      }
+      console.error(`Failed to send business reply to chat ${chatId}:`, err);
+      logActivity("fail", chatId, `send error: ${(err as Error).message}`, username);
+      await notifyOwner(api, `⚠️ Couldn't send reply to chat ${chatId}: ${(err as Error).message}`);
+      return `⚠️ Send failed: ${(err as Error).message}`;
+    }
+    // Part of a burst went out. The contact has half an answer: the owner must know.
+    console.error(`Burst to chat ${chatId} stopped after ${sent.length}/${parts.length}:`, err);
+    status = `✅ Sent ${sent.length} of ${parts.length} messages — the rest failed: ${(err as Error).message}`;
+    logActivity("fail", chatId, `burst stopped after ${sent.length}/${parts.length}: ${(err as Error).message}`, username);
+    await notifyOwner(
+      api,
+      `⚠️ Only part of my reply reached ${chatLabel(chatId)}. Not sent: «${clip(parts.slice(sent.length).join(" / "), 500)}» (${(err as Error).message})`,
+    );
   }
-  // Only persist once the send succeeds, so history stays consistent.
-  addExchange(key, text, reply);
+  reply = sent.join("\n");
+  // Not tracked as promises: a holding line already asked the owner, a night acknowledgement
+  // is told to promise nothing, and a slot offer is followed up by the booking flow.
+  if (!d.asked && !d.quiet && !slots.length) void notePromises(key, chatId, text, reply);
   void maybeSummarize(key);
   void maybeUpdateLead(api, key, chatId);
   lastReplyAt.set(key, Date.now()); // for conversation-momentum pacing
-  countAutoReply(key);
+  for (let i = 0; i < sent.length; i++) countAutoReply(key); // each bubble counts toward the cap
   if (firstContact) markChatKnown(key); // the greeting actually landed
   logActivity("out", chatId, reply, username);
-  return "✅ Sent.";
+  return status;
 }
 
 /** What arrives from the handler before buffering. */
@@ -1062,6 +1139,8 @@ export function registerBusinessHandlers(bot: Bot): void {
       // In a business chat, chat.id is the contact.
       if (them) addExchange(key, them, said);
       else addMessage(key, "model", said);
+      // Chats set to "off" are his alone: nothing from them goes to a model.
+      if (getContactMode(chatId, msg.chat.username) !== "off") notePromisesSoon(key, chatId, them, said);
       if (them && msg.text) await recordOwnerReply(ctx.api, chatId, msg.chat.username, them, msg.text);
       return;
     }
@@ -1149,6 +1228,8 @@ export function registerBusinessHandlers(bot: Bot): void {
     const ownerId = getConnection(msg.business_connection_id)?.userChatId;
     if (!isAllowedAccount(ownerId)) return;
     if (msg.from?.id === OWNER_USER_ID || msg.from?.id === ownerId || msg.sender_business_bot) return;
+    // Chats set to "off" are the owner's alone: their edits are not kept either.
+    if (getContactMode(msg.chat.id, msg.chat.username) === "off") return;
     const key = sessionKey(msg.business_connection_id, msg.chat.id);
 
     const entry = pendingReplies.get(key);

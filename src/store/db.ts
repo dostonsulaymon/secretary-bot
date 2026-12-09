@@ -74,6 +74,22 @@ db.exec(`
     status   TEXT    NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'offered', 'saved', 'skipped')),
     ts       INTEGER NOT NULL
   );
+
+  -- Things the owner said he would do, kept until done (status changes, rows stay).
+  CREATE TABLE IF NOT EXISTS promises (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_key   TEXT    NOT NULL,
+    chat_id    INTEGER NOT NULL,
+    what       TEXT    NOT NULL,
+    due_at     INTEGER,
+    has_time   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    status     TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'dropped')),
+    listed     INTEGER NOT NULL DEFAULT 0,
+    pinged     INTEGER NOT NULL DEFAULT 0,
+    closed_at  INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS promises_status ON promises (status, chat_key);
 `);
 
 // Columns added after the first release: ALTER is a no-op error once they exist.
@@ -81,6 +97,8 @@ for (const ddl of [
   "ALTER TABLE drafts ADD COLUMN original_reply TEXT", // the model's draft, kept when the owner rewrites it
   "ALTER TABLE drafts ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0", // watchdog reminders sent
   "ALTER TABLE drafts ADD COLUMN notified INTEGER NOT NULL DEFAULT 0", // the owner DM actually arrived
+  "ALTER TABLE drafts ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0", // rings through quiet hours
+  "ALTER TABLE promises ADD COLUMN remind_at INTEGER", // "Tomorrow" moves the reminder, never what was promised
 ]) {
   try {
     db.exec(ddl);

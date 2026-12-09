@@ -103,6 +103,8 @@ function findContact(chatId: number, username?: string): Contact | undefined {
   return {
     ...byName,
     ...Object.fromEntries(Object.entries(byId).filter(([, v]) => v !== undefined && v !== "")),
+    // A name the owner gave under @username beats one an import put on the id entry.
+    name: byName.name || byId.name,
     examples: [...(byName.examples ?? []), ...(byId.examples ?? [])],
   } as Contact;
 }
@@ -110,7 +112,12 @@ function findContact(chatId: number, username?: string): Contact | undefined {
 export function getContactContext(chatId: number, username?: string): string {
   const contact = findContact(chatId, username);
 
-  if (contact) return renderContact(contact);
+  if (contact) {
+    // An entry holding only a name and imported examples says nothing about how to treat
+    // this person, so the default tone still applies.
+    const bare = !contact.relationship && !contact.tone && !contact.notes;
+    return bare && defaults?.tone ? `${defaults.tone} ${renderContact(contact)}` : renderContact(contact);
+  }
   if (defaults?.tone) {
     return `You have no saved notes about this person (they may still know you well). ${defaults.tone} ${registerRule(undefined)}`;
   }

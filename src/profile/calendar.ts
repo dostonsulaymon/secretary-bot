@@ -143,14 +143,14 @@ const partsFmt = new Intl.DateTimeFormat("en-US", {
   hour12: false,
 });
 
-function localParts(t: number): { y: number; mo: number; d: number; wd: number } {
+export function localParts(t: number): { y: number; mo: number; d: number; wd: number } {
   const p = Object.fromEntries(partsFmt.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
   const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(p.weekday!) + 1;
   return { y: Number(p.year), mo: Number(p.month), d: Number(p.day), wd };
 }
 
 /** Epoch ms for an owner-local wall-clock time. */
-function zoned(y: number, mo: number, d: number, minutes: number): number {
+export function zoned(y: number, mo: number, d: number, minutes: number): number {
   const guess = Date.UTC(y, mo - 1, d, 0, minutes);
   const p = Object.fromEntries(partsFmt.formatToParts(new Date(guess)).map((x) => [x.type, x.value]));
   const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute));

@@ -48,8 +48,10 @@ export async function buildNudges(now = Date.now()): Promise<Nudge[]> {
     const username = chatInfo(chatId)?.username;
     if (getContactMode(chatId, username) === "off") continue;
     try {
-      const draft = await generateReply(composeSystemPrompt(chatId, username, { key: r.key }), getHistory(r.key), NUDGE_INSTRUCTION);
-      if (draft.includes(NONE) || !draft.trim()) {
+      const raw = await generateReply(composeSystemPrompt(chatId, username, { key: r.key }), getHistory(r.key), NUDGE_INSTRUCTION);
+      // The owner copies this by hand: no control tokens in it.
+      const draft = raw.includes(NONE) ? "" : raw.replace(/\[\[[A-Za-z]+[^\]]*\]\]/g, " ").replace(/\s+/g, " ").trim();
+      if (!draft) {
         kvSet(`nudge:${r.key}`, String(r.id)); // nothing pending — don't ask again for this silence
         continue;
       }

@@ -8,7 +8,10 @@ import { registerLearnHandlers } from "./handlers/learn";
 import { registerPanelHandlers } from "./handlers/panel";
 import { registerBookingHandlers, bookingWatchdog } from "./handlers/booking";
 import { registerLeadHandlers } from "./handlers/leads";
+import { promiseWatchdog, registerPromiseHandlers } from "./handlers/promises";
+import { registerImportHandlers } from "./handlers/importFile";
 import { kvSet } from "./store/db";
+import { isQuietHours } from "./profile/schedule";
 import { startDailyDigest } from "./handlers/digest";
 import { startCalendarSync } from "./profile/calendar";
 import { reportProviders } from "./ai";
@@ -21,6 +24,8 @@ if (!token) {
 if (!Number.isFinite(Number(process.env.OWNER_USER_ID))) {
   console.warn("OWNER_USER_ID is not set or not numeric — owner notifications and self-filtering are disabled.");
 }
+
+const OWNER_USER_ID = Number(process.env.OWNER_USER_ID);
 
 const bot = new Bot(token);
 
@@ -38,6 +43,8 @@ registerLearnHandlers(bot); // Save / Skip buttons on learned voice examples
 registerPanelHandlers(bot); // reply-mode buttons from the in-chat Manage Bot bar
 registerBookingHandlers(bot); // meeting-slot buttons (contact) and Confirm / Decline (owner)
 registerLeadHandlers(bot); // "Not a lead" on lead DMs
+registerPromiseHandlers(bot); // Done / Tomorrow / Drop on promise reminders
+registerImportHandlers(bot); // Save / Cancel on a Telegram-export preview
 
 // Nightly "what did my secretary do today?" report to the owner.
 startDailyDigest(bot);
@@ -63,6 +70,16 @@ function startHeartbeat(): void {
   setInterval(ping, 60_000).unref?.();
 }
 
+// Quiet hours are quiet: every DM to the owner is silent then, unless its sender asked for
+// sound explicitly (only an urgent draft does).
+bot.api.config.use((prev, method, payload, signal) => {
+  const p = payload as { chat_id?: unknown; disable_notification?: boolean };
+  if (method === "sendMessage" && p.chat_id === OWNER_USER_ID && p.disable_notification === undefined && isQuietHours()) {
+    p.disable_notification = true;
+  }
+  return prev(method, payload, signal);
+});
+
 async function main(): Promise<void> {
   // Long polling and webhooks are mutually exclusive — clear any stale webhook.
   await bot.api.deleteWebhook({ drop_pending_updates: false }).catch(() => undefined);
@@ -82,6 +99,7 @@ async function main(): Promise<void> {
     draftWatchdog(bot.api)
       .then(() => inboxWatchdog(bot.api))
       .then(() => bookingWatchdog(bot.api))
+      .then(() => promiseWatchdog(bot.api))
       .catch((err) => console.error("Watchdog failed:", err));
   }, 60_000).unref?.();
 

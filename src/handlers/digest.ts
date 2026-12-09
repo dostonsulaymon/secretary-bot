@@ -1,6 +1,7 @@
 import { Bot } from "grammy";
 import { generateJson } from "../ai";
 import { readDay, localDay, type ActivityEntry } from "../store/activity";
+import { promiseSummary } from "./promises";
 import { OWNER_TIMEZONE } from "../profile/schedule";
 import { kvGet, kvSet } from "../store/db";
 import { buildNudges, markNudged } from "./followups";
@@ -156,6 +157,7 @@ export async function sendDailyReport(bot: Bot): Promise<void> {
   const lines = [
     `📊 Secretary report — ${day} (${OWNER_TIMEZONE})`,
     waiting.length ? `• ⏳ Still waiting on you:\n${waiting.map((w) => `   - ${w}`).join("\n")}` : null,
+    promiseSummary() ? `• ${promiseSummary()}` : null,
     entries.length
       ? `• ${chats.size} chat(s) · ${entries.filter((e) => e.dir === "in").length} in / ${entries.filter((e) => e.dir === "out").length} out`
       : "• Quiet day.",

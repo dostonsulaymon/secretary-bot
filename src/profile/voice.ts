@@ -29,7 +29,7 @@ interface VoiceProfile {
 
 const VOICE_PATH = join(process.cwd(), "voice.json");
 // Cap so a long-running bot doesn't grow the prompt without bound; newest examples win.
-const MAX_VOICE_EXAMPLES = 25;
+export const MAX_VOICE_EXAMPLES = 25;
 let cached: { mtime: number; profile: VoiceProfile } | undefined;
 
 function loadVoiceProfile(): VoiceProfile {
@@ -73,7 +73,9 @@ function renderStyle(style: VoiceStyle): string | null {
 
 function renderExamples(examples: VoiceExample[]): string {
   const rendered = examples
-    .map((ex, i) => `Example ${i + 1}:\nThem: ${ex.incoming}\nYou: ${ex.reply}`)
+    // Imported examples carry only the owner's side: other people's words stay out of a
+    // prompt that is used with everyone.
+    .map((ex, i) => `Example ${i + 1}:\n${ex.incoming ? `Them: ${ex.incoming}\n` : ""}You: ${ex.reply}`)
     .join("\n\n");
   return (
     "Below are real examples of how you actually reply. Mirror this voice — the wording, " +

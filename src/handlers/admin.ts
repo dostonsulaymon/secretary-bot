@@ -13,6 +13,7 @@ import {
   type ContactExample,
 } from "../profile/contacts";
 import { leadsReport } from "./leads";
+import { promisesReport } from "./promises";
 import { APPROVAL_MODE } from "./approval";
 import { tokensToday } from "../ai/anthropic";
 import { db, kvGet } from "../store/db";
@@ -211,6 +212,11 @@ export async function handleOwnerMessage(ctx: Context, ownerId: number, text: st
   }
   if (/^\/leads\b/i.test(text.trim())) {
     await ctx.reply(leadsReport());
+    return;
+  }
+  if (/^\/promises\b/i.test(text.trim())) {
+    const r = promisesReport();
+    await ctx.reply(r.text, r.kb ? { reply_markup: r.kb } : {});
     return;
   }
   if (/^\/setup\b/i.test(text.trim())) {
@@ -602,6 +608,10 @@ function helpText(): string {
     "⏳ /busy filming until 18:00 — replies say so until then · /free ends it",
     "🔗 /link — links I may share; /link video04 <url> prefill: <text> traces chats to a video",
     "❓ When someone asks what I don't know, I ask you — reply to my message and I draft the answer",
+    "📎 Send me a Telegram Desktop export (result.json) — I learn how you text from your real chats (preview first, saved only when you tap Save)",
+    "📌 /promises — what you've told people you'll do; I remind you before each is due",
+    "📋 /brief @ali — catch up on a chat I've been answering (or Manage Bot → Catch me up)",
+    "🚨 A real emergency rings you even in quiet hours",
     "",
     "📇 Facts about you",
     '• Add a fact — "add a fact: I don\'t work weekends"',
