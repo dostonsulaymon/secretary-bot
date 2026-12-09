@@ -1,7 +1,7 @@
 {
   "name": "secretary-bot",
   "version": "1.0.0",
-  "description": "Telegram Secretary Mode bot — AI auto-responder using grammY + Google Gemini 2.5 Flash",
+  "description": "Telegram Secretary Mode bot — AI auto-responder using grammY + Google Gemini",
   "main": "dist/index.js",
   "scripts": {
     "dev": "ts-node src/index.ts",
@@ -19,9 +19,10 @@
   "author": "Doston Sulaymon",
   "license": "MIT",
   "dependencies": {
-    "@google/generative-ai": "^0.21.0",
+    "@google/genai": "^3.8.0",
     "dotenv": "^16.4.5",
-    "grammy": "^1.30.0"
+    "grammy": "^1.30.0",
+    "node-ical": "^0.27.7"
   },
   "devDependencies": {
     "@types/node": "^22.7.0",

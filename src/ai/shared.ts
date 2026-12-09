@@ -50,3 +50,10 @@ export function sanitizeReply(raw: string): string {
   }
   return lines.join("\n").trim();
 }
+
+/** An attachment passed inline to the model alongside the message text. */
+export interface MediaPart {
+  mimeType: string;
+  /** base64-encoded bytes */
+  data: string;
+}
