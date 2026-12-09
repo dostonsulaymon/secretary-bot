@@ -4,6 +4,33 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — 2026-12-09 review round
+
+### Security
+- Only `OWNER_USER_ID` and `BUSINESS_ALLOWED_USER_IDS` may connect the bot as their secretary; anyone else is refused and the owner is told.
+- The risk check fails closed (only a boolean `false` sends), sees the last 6 turns, and runs on the chat model instead of the local admin model.
+- `inventedNumbers()` now covers Cyrillic Uzbek, Russian teens, halves (yarim/полтора), "в три" clock times and tomorrow/tonight words; short units match whole words only. `inventedLinks()` also catches bare domains and @handles.
+- After Edit, a `/command` cancels the edit instead of being sent to the contact; edited text is previewed with buttons before sending.
+
+### Added
+- Local voice-note transcription: `scripts/whisper-server.py` (openai-whisper, GPU) as pm2 app `secretary-whisper`; defaults to Uzbek, which Whisper never detects.
+- Boot self-check (`src/health.ts`) shown in `/status` and DM'd when it changes.
+- Restart-safe waiting list (`kv unanswered:*`), `recoverInbox()` on boot, and watchdogs that re-raise held drafts and unanswered chats at 1h/6h/20h, with a "Draft a reply" button.
+- Late messages (>30 min old) and recovered ones become drafts marked with their age; history turns carry a date stamp after long pauses.
+- Draft buttons: Shorter, Warmer, Hint; the draft DM shows the last 3 messages.
+- Ask-once loop (`[[ASK: …]]` → owner answers by replying → draft → Save as FAQ).
+- `/setup` interview (facts, FAQ, real voice examples), `/busy … until HH:MM` / `/free`, `/link`.
+- Lead closing (button, two misses, 14 idle days) and a cap on detail questions.
+- Booking: no-slot invitations are held, slots rechecked at send, fixed time + zone line in confirmations, pick stored in history, reminder after 1h unconfirmed.
+- Digest covers everything since the last one, fires late if the bot was down at the hour, and opens with who is still waiting.
+
+### Changed
+- `voice.json` is the only voice source (the example file is no longer used as the owner's voice) and is re-read on change; `resources.json` too.
+- Every owner message in a chat is stored in history (media as stand-ins); same-role rows are merged.
+- A person's chat-id and @username contact entries are merged on lookup.
+- `[[NONE]]` on a question or a first message is retried once; follow-up nudges skip finished chats and list leads first.
+- Night replies wait 3–12 min; owner DMs are silent during quiet hours. Admin confirmations expire after 10 min.
+
 ## [Unreleased]
 
 ### Added
