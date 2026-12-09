@@ -48,7 +48,8 @@ export function sanitizeReply(raw: string): string {
   while (lines.length > 0 && labels.test(lines[0]!.trim())) {
     lines.shift();
   }
-  return lines.join("\n").trim();
+  // A stray leading ":" (seen from Claude Opus 5.5, ~1 in 9 replies) reads as a glitch.
+  return lines.join("\n").trim().replace(/^:\s*/, "");
 }
 
 /** An attachment passed inline to the model alongside the message text. */

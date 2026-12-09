@@ -19,6 +19,7 @@
   "author": "Doston Sulaymon",
   "license": "MIT",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "@google/genai": "^3.8.0",
     "dotenv": "^16.4.5",
     "grammy": "^1.30.0",

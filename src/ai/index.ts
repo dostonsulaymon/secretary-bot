@@ -1,6 +1,7 @@
 import type { Message } from "../store/sessions";
 import * as gemini from "./gemini";
 import * as ollama from "./ollama";
+import * as anthropic from "./anthropic";
 import * as whisper from "./whisper";
 import type { MediaPart } from "./shared";
 
@@ -23,8 +24,8 @@ export type { MediaPart } from "./shared";
  * individually, which is what makes a hybrid (local admin, Gemini replies) possible.
  */
 
-export type Provider = "gemini" | "ollama";
-export type TranscribeProvider = Provider | "whisper";
+export type Provider = "gemini" | "ollama" | "anthropic";
+export type TranscribeProvider = "gemini" | "ollama" | "whisper";
 
 function pick<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
   if (!value) return fallback;
@@ -37,25 +38,19 @@ function pick<T extends string>(value: string | undefined, allowed: readonly T[]
   return v;
 }
 
-const DEFAULT_PROVIDER = pick(process.env.AI_PROVIDER, ["gemini", "ollama"] as const, "gemini");
+const PROVIDERS = ["gemini", "ollama", "anthropic"] as const;
+const DEFAULT_PROVIDER = pick(process.env.AI_PROVIDER, PROVIDERS, "gemini");
 
-export const CHAT_PROVIDER = pick(
-  process.env.AI_PROVIDER_CHAT,
-  ["gemini", "ollama"] as const,
-  DEFAULT_PROVIDER,
-);
-export const ADMIN_PROVIDER = pick(
-  process.env.AI_PROVIDER_ADMIN,
-  ["gemini", "ollama"] as const,
-  DEFAULT_PROVIDER,
-);
+export const CHAT_PROVIDER = pick(process.env.AI_PROVIDER_CHAT, PROVIDERS, DEFAULT_PROVIDER);
+export const ADMIN_PROVIDER = pick(process.env.AI_PROVIDER_ADMIN, PROVIDERS, DEFAULT_PROVIDER);
+// Claude has no audio input, so AI_PROVIDER=anthropic leaves transcription on Gemini.
 export const TRANSCRIBE_PROVIDER = pick(
   process.env.AI_PROVIDER_TRANSCRIBE,
   ["gemini", "ollama", "whisper"] as const,
-  DEFAULT_PROVIDER,
+  DEFAULT_PROVIDER === "anthropic" ? "gemini" : DEFAULT_PROVIDER,
 );
 
-const backends = { gemini, ollama } as const;
+const backends = { gemini, ollama, anthropic } as const;
 
 export function generateReply(
   systemPrompt: string,
@@ -100,5 +95,8 @@ export async function reportProviders(): Promise<void> {
 
   if (CHAT_PROVIDER === "ollama" || ADMIN_PROVIDER === "ollama") {
     await ollama.checkReachable();
+  }
+  if (CHAT_PROVIDER === "anthropic" || ADMIN_PROVIDER === "anthropic") {
+    await anthropic.checkReachable();
   }
 }
