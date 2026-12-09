@@ -1,6 +1,6 @@
 import { Bot, InlineKeyboard, type Api } from "grammy";
 import { db } from "../store/db";
-import { addContactExamples, getContactByTarget, type ContactExample } from "../profile/contacts";
+import { addContactExamples, getContactByTarget, MAX_CONTACT_EXAMPLES, type ContactExample } from "../profile/contacts";
 
 /**
  * Learn from the owner's own replies. When the owner answers a contact by hand, that
@@ -86,14 +86,21 @@ export function registerLearnHandlers(bot: Bot): void {
     }
 
     const examples: ContactExample[] = offered.map((r) => ({ them: r.them, me: r.me }));
-    const result = addContactExamples(targetFor(chatId, offered[0]!.username), examples);
+    const target = targetFor(chatId, offered[0]!.username);
+    const before = getContactByTarget(target)?.examples?.length ?? 0;
+    const result = addContactExamples(target, examples);
     if (!result) {
       await ctx.editMessageText(`${original}\n\n⚠️ Couldn't save — no usable contact key.`).catch(() => undefined);
       return;
     }
     setStatus.run("saved", chatId, "offered");
     await ctx
-      .editMessageText(`${original}\n\n✅ Saved to ${result.key} (${result.count} examples on file).`)
+      .editMessageText(
+        `${original}\n\n✅ Saved to ${result.key} (${result.count} examples on file` +
+          (before + examples.length > MAX_CONTACT_EXAMPLES
+            ? `; the ${before + examples.length - MAX_CONTACT_EXAMPLES} oldest were rotated out — max ${MAX_CONTACT_EXAMPLES}).`
+            : ")."),
+      )
       .catch(() => undefined);
   });
 }

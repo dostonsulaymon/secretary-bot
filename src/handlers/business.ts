@@ -194,19 +194,21 @@ const takeoverAt = new Map<string, number>();
 const readReceiptWarned = new Set<string>();
 
 // Corrections to already-answered messages, folded into the next reply's input.
-const editNotes = new Map<string, string[]>();
+// A correction older than a day is no longer worth bringing up.
+const EDIT_NOTE_TTL_MS = 24 * 60 * 60_000;
+const editNotes = new Map<string, Array<{ text: string; at: number }>>();
 
 function addEditNote(key: string, text: string): void {
   const notes = editNotes.get(key) ?? [];
-  notes.push(text);
+  notes.push({ text, at: Date.now() });
   editNotes.set(key, notes.slice(-3));
 }
 
 function takeEditNotes(key: string): string {
-  const notes = editNotes.get(key);
-  if (!notes?.length) return "";
+  const notes = (editNotes.get(key) ?? []).filter((n) => Date.now() - n.at < EDIT_NOTE_TTL_MS);
   editNotes.delete(key);
-  return notes.map((n) => `(They edited an earlier message to: "${n}")`).join("\n") + "\n";
+  if (!notes.length) return "";
+  return notes.map((n) => `(They edited an earlier message to: "${n.text}")`).join("\n") + "\n";
 }
 
 // Incoming texts nobody has answered yet (bot or owner), per chat. Lets an owner's
@@ -495,9 +497,14 @@ interface Delivery {
  */
 async function deliver(api: Api, d: Delivery, reply: string): Promise<string> {
   const { bizConnId, chatId, key, username, text, firstContact } = d;
+  // Claim the unanswered texts before the network call: if the owner writes while the
+  // send is in flight, the takeover branch must not store the same incoming text again.
+  const claimed = unanswered.get(key);
+  unanswered.delete(key);
   try {
     await api.sendMessage(chatId, reply, { business_connection_id: bizConnId });
   } catch (err) {
+    if (claimed && !unanswered.has(key)) unanswered.set(key, claimed);
     if (isInactiveChatError(err)) {
       console.warn(`Chat ${chatId} outside 24h activity window — skipping silently.`);
       return "⌛ Not sent — the chat is outside Telegram's 24h reply window.";
@@ -509,7 +516,6 @@ async function deliver(api: Api, d: Delivery, reply: string): Promise<string> {
   }
   // Only persist once the send succeeds, so history stays consistent.
   addExchange(key, text, reply);
-  unanswered.delete(key);
   void maybeSummarize(key);
   lastReplyAt.set(key, Date.now()); // for conversation-momentum pacing
   if (firstContact) markChatKnown(key); // the greeting actually landed
