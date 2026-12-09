@@ -57,3 +57,13 @@ export async function transcribeAudio(base64Audio: string, mimeType: string): Pr
     return (data.text ?? "").trim();
   });
 }
+
+/** Any HTTP answer means the server is up; only a refused/timed-out connection is a problem. */
+export async function checkReachable(): Promise<boolean> {
+  try {
+    await fetch(BASE_URL, { signal: AbortSignal.timeout(5000) });
+    return true;
+  } catch {
+    return false;
+  }
+}

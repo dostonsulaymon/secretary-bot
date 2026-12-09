@@ -15,5 +15,17 @@ module.exports = {
         NODE_ENV: "production",
       },
     },
+    {
+      // Local speech-to-text for voice notes (AI_PROVIDER_TRANSCRIBE=whisper,
+      // WHISPER_BASE_URL=http://127.0.0.1:8090/v1). Needs `pip install openai-whisper`.
+      name: "secretary-whisper",
+      script: "scripts/whisper-server.py",
+      interpreter: "python3",
+      instances: 1,
+      autorestart: true,
+      max_restarts: 10,
+      exp_backoff_restart_delay: 1000,
+      watch: false,
+    },
   ],
 };
