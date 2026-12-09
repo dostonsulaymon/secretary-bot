@@ -682,9 +682,15 @@ export function registerBusinessHandlers(bot: Bot): void {
       `business_message from id=${fromId}${msg.from?.username ? ` @${msg.from.username}` : ""} in chat ${chatId}`,
     );
 
+    // The account holder is whoever owns this connection (its private chat id is their user
+    // id) — not only OWNER_USER_ID. If .env points at another account, the owner's own
+    // outgoing messages must still never look like a contact writing in.
+    const conn = getConnection(bizConnId);
+    const isOwner = fromId !== undefined && (fromId === OWNER_USER_ID || fromId === conn?.userChatId);
+
     // A contact ticked items on a checklist we sent as the owner: tell the owner, no reply.
     if (msg.checklist_tasks_done) {
-      if (fromId !== OWNER_USER_ID) await reportChecklistTicks(ctx.api, msg);
+      if (!isOwner) await reportChecklistTicks(ctx.api, msg);
       return;
     }
     if (msg.checklist || msg.checklist_tasks_added) return;
@@ -695,7 +701,7 @@ export function registerBusinessHandlers(bot: Bot): void {
 
     // Never reply to the owner's own outgoing messages (before any transcription work).
     // Instead, treat them as a takeover signal: the human is answering this chat now.
-    if (fromId !== undefined && fromId === OWNER_USER_ID) {
+    if (isOwner) {
       const them = handleOwnerTakeover(key);
       logActivity("takeover", chatId, msg.text ?? "", msg.from?.username);
       if (them && msg.text) {
@@ -718,7 +724,6 @@ export function registerBusinessHandlers(bot: Bot): void {
     if (getContactMode(chatId, msg.chat.username) === "off") return;
 
     // Respect reply rights if we know them for this connection.
-    const conn = getConnection(bizConnId);
     if (conn && !conn.canReply) {
       console.warn(`Connection ${bizConnId} lacks can_reply; skipping chat ${chatId}.`);
       return;
