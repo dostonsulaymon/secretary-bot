@@ -1,0 +1,15 @@
+{
+  "resources": [
+    {
+      "title": "Free Claude course (Telegram)",
+      "url": "https://t.me/your_course_channel",
+      "topic": "learning Claude from zero",
+      "prefill": "Salom! Claude kursi haqida"
+    },
+    {
+      "title": "YouTube channel",
+      "url": "https://www.youtube.com/@your_channel",
+      "topic": "AI explainer videos"
+    }
+  ]
+}

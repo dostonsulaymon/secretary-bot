@@ -17,6 +17,8 @@ export interface Contact {
   name?: string;
   relationship?: string;
   gender?: "male" | "female";
+  /** How the owner addresses them: sen/ты (familiar) or siz/вы (polite). */
+  register?: "sen" | "siz";
   tone?: string;
   notes?: string;
   examples?: ContactExample[];
@@ -59,11 +61,20 @@ export function normalizeTarget(target: string): string | null {
   return null;
 }
 
+// Calling an elder or a stranger "sen" is rude in Uzbek (same for ты in Russian), and the
+// slip is easy to make when the voice examples are casual. Polite is the safe default.
+function registerRule(register: Contact["register"]): string {
+  if (register === "sen") return `Address them as «sen» (Russian: «ты») — you're on familiar terms.`;
+  if (register === "siz") return `Address them as «siz» (Russian: «вы») — never «sen»/«ты», however casual the chat gets.`;
+  return `Address them the way your past messages with them do; if that's unclear, use «siz» (Russian: «вы»). Never switch from siz to sen on your own.`;
+}
+
 function renderContact(c: Contact): string {
   const who = c.name ?? "this person";
   const rel = c.relationship ? ` (${c.relationship})` : "";
   const parts = [`You are talking to ${who}${rel}.`];
   if (c.gender) parts.push(`Refer to them as ${c.gender === "male" ? "he/him" : "she/her"}.`);
+  parts.push(registerRule(c.register));
   if (c.tone) parts.push(`Tone: ${c.tone}.`);
   if (c.notes) parts.push(`Notes: ${c.notes}.`);
 
@@ -87,9 +98,13 @@ export function getContactContext(chatId: number, username?: string): string {
 
   if (contact) return renderContact(contact);
   if (defaults?.tone) {
-    return `You have no saved notes about this person (they may still know you well). ${defaults.tone}`;
+    return `You have no saved notes about this person (they may still know you well). ${defaults.tone} ${registerRule(undefined)}`;
   }
-  return "";
+  return registerRule(undefined);
+}
+
+export function isSavedContact(chatId: number, username?: string): boolean {
+  return Boolean(contacts[String(chatId)] ?? (username ? contacts["@" + username.toLowerCase()] : undefined));
 }
 
 export function getContactMode(chatId: number, username?: string): ContactMode {

@@ -1,5 +1,6 @@
 import ical, { type VEvent } from "node-ical";
 import { OWNER_TIMEZONE } from "./schedule";
+import { kvPrefix } from "../store/db";
 
 /**
  * Real availability instead of guesses. Reads the owner's calendar from its secret iCal
@@ -13,7 +14,8 @@ import { OWNER_TIMEZONE } from "./schedule";
 
 const ICS_URL = process.env.CALENDAR_ICS_URL ?? "";
 const SHOW_TITLES = (process.env.CALENDAR_SHOW_TITLES ?? "false").toLowerCase() === "true";
-const DAYS = 3;
+const DAYS = 3; // days shown to the model
+const SLOT_DAYS = 14; // days synced and searched for free meeting slots
 const REFRESH_MS = 10 * 60_000;
 
 interface Block {
@@ -45,7 +47,7 @@ async function refresh(): Promise<void> {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = ical.sync.parseICS(await res.text());
     const from = new Date();
-    const to = new Date(from.getTime() + DAYS * 24 * 60 * 60_000);
+    const to = new Date(from.getTime() + SLOT_DAYS * 24 * 60 * 60_000);
 
     const next: Block[] = [];
     for (const item of Object.values(data)) {
@@ -160,15 +162,39 @@ export function canOfferSlots(): boolean {
   return Boolean(ICS_URL) && Date.now() - lastOk <= 3 * REFRESH_MS;
 }
 
+// A slot a contact picked (or the owner confirmed) is taken from that moment, not only
+// once the owner adds it to his calendar by hand — otherwise two people get the same hour.
+// A pick nobody confirmed stops holding the slot after a day.
+const MEETING_MS = (Number(process.env.MEETING_MINUTES) || 60) * 60_000;
+
+function bookedBlocks(exceptChatId?: number): Array<{ s: number; e: number }> {
+  const out: Array<{ s: number; e: number }> = [];
+  for (const { k, v } of kvPrefix("booking:")) {
+    if (exceptChatId !== undefined && k === `booking:${exceptChatId}`) continue;
+    try {
+      const b = JSON.parse(v) as { t: number; status: string; at?: number };
+      const live = b.status === "confirmed" || (b.status === "picked" && Date.now() - (b.at ?? Date.now()) < 86_400_000);
+      if (live && b.t + MEETING_MS > Date.now()) out.push({ s: b.t, e: b.t + MEETING_MS });
+    } catch {
+      /* unreadable row: ignore */
+    }
+  }
+  return out;
+}
+
+function overlapsBusy(s: number, e: number, exceptChatId?: number): boolean {
+  return (
+    blocks.some((b) => b.start.getTime() < e && b.end.getTime() > s) ||
+    bookedBlocks(exceptChatId).some((b) => b.s < e && b.e > s)
+  );
+}
+
 /** Up to `n` free starts in working hours over the synced days, spread across days. */
 export function freeSlots(n = 3, durationMin = 60, now = Date.now()): Date[] {
   if (!canOfferSlots()) return [];
-  const isFree = (s: number) => {
-    const e = s + durationMin * 60_000;
-    return !blocks.some((b) => b.start.getTime() < e && b.end.getTime() > s);
-  };
+  const isFree = (s: number) => !overlapsBusy(s, s + durationMin * 60_000);
   const perDay: number[][] = [];
-  for (let day = 0; day < DAYS; day++) {
+  for (let day = 0; day < SLOT_DAYS; day++) {
     const { y, mo, d, wd } = localParts(now + day * 86_400_000);
     if (!WORK_DAYS.has(wd)) continue;
     const free: number[] = [];
@@ -200,8 +226,7 @@ export function slotLabel(t: Date): string {
 }
 
 /** Is this start still free (re-checked when the contact taps a slot)? */
-export function slotStillFree(t: Date, durationMin = 60): boolean {
+export function slotStillFree(t: Date, durationMin = 60, chatId?: number): boolean {
   const s = t.getTime();
-  const e = s + durationMin * 60_000;
-  return s > Date.now() && !blocks.some((b) => b.start.getTime() < e && b.end.getTime() > s);
+  return s > Date.now() && !overlapsBusy(s, s + durationMin * 60_000, chatId);
 }

@@ -8,7 +8,7 @@ import { OWNER_TIMEZONE } from "../profile/schedule";
  *   data/activity-2026-08-21.jsonl
  */
 
-export type ActivityDir = "in" | "out" | "fail" | "takeover" | "held";
+export type ActivityDir = "in" | "out" | "fail" | "takeover" | "held" | "skipped";
 
 export interface ActivityEntry {
   ts: string; // ISO timestamp

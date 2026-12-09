@@ -29,7 +29,7 @@ Secretary Bot uses Telegram's [Business Mode](https://core.telegram.org/bots#bus
 - 🗣️ **Configure by chat** — DM the bot *"treat @ali as my client, he's a he"* or *"add a fact: I don't work weekends"* and it parses, confirms, and saves contacts **and facts** — no file editing, no restart.
 - 📇 **Personal knowledge base** — answers from a facts/FAQ file, and refuses to invent personal details it doesn't know.
 - 💬 **Coalesces double-texts** — rapid follow-ups ("bro", "u there?") are merged into one reply instead of firing one per message. The wait counts as part of the natural pacing gap.
-- 👻 **Takeover-aware** — when you manually reply in a chat, the bot cancels its queued reply and stands down there for 10 minutes. It never double-replies over you.
+- 👻 **Takeover-aware** — when you manually reply in a chat, the bot cancels its queued reply and stays out of that chat until it has been quiet for `TAKEOVER_HOURS` (default 2) — survives restarts. It never double-replies over you.
 - 👁️ **Read receipts** — marks incoming messages as read when it "picks up the phone", right before the typing burst (needs the *Mark messages as read* right; degrades silently without it).
 - 🌙 **Quiet hours** — during `QUIET_HOURS` replies shrink to one-line acknowledgements that promise nothing ("will get back to you tomorrow") instead of a 3 AM essay in your voice.
 - 👋 **New-chat greetings** — a first-ever message from a chat gets a proper hello rather than a mid-conversation reply; restart-safe via `known_chats.json`.
@@ -48,6 +48,13 @@ Secretary Bot uses Telegram's [Business Mode](https://core.telegram.org/bots#bus
 - 🗓️ **Meeting slots** — when someone wants to meet, the reply carries buttons with your real free times; they pick, you confirm with one tap, and they get a confirmation in your voice. The model never invents a time.
 - 📨 **Follow-up nudges** — the nightly digest lists chats that went quiet after your last message, each with a ready nudge for you to send.
 - ☑️ **Checklists as you** — "send @ali a checklist: colors, old logo, examples" sends a real Telegram checklist from your account, and you hear about every tick.
+- 🤫 **Knows when not to answer** — a plain "rahmat", "ok" or sticker after a conversation wrapped up is read and left alone.
+- 🙇 **Siz or sen** — per person (set in plain words, or learned from a pasted chat); strangers always get «siz»/«вы». Replies match the sender's script, Latin or Cyrillic.
+- 🔢 **No invented numbers or links** — a reply with a price, amount, time, weekday or link that didn't come from the contact, your facts or `resources.json` is held for you, whatever the model thinks. Prices written as words ("ikki million") count too.
+- 🔁 **Loop breaker** — past `MAX_AUTO_REPLIES_PER_HOUR` / `_PER_DAY` in one chat (another bot answering yours), replies there become drafts.
+- ↪️ **Understands replies and forwards** — a forwarded post isn't treated as the contact's own words; a reply to an old message carries what it replied to.
+- 🔗 **Content funnel** — `resources.json` (copy `resources.sample.json`) lists the links it may share; a `prefill` per Telegram chat link records which video brought each chat. Sunday's digest lists what strangers asked that week.
+- 🩺 **Health** — `/status` shows uptime, last update, drafts waiting and today's Claude usage; `HEARTBEAT_URL` pings an uptime monitor every minute so you hear when it dies.
 - 🛡️ **Prompt-injection resistant** — anything a contact sends is treated as data; it won't reveal your notes, other chats, calendar or instructions.
 - ✏️ **Edit- and delete-aware** — an edit before the reply changes what it answers; an edit after is noted for the next reply; a message deleted before the reply cancels it.
 - ⏰ **Time-aware** — grounded with your real local date/time, so it never fabricates "what time is it?"
@@ -246,6 +253,7 @@ pm2 logs secretary-bot
 | `npm start` | Run the compiled build |
 | `npx ts-node scripts/dry-run.ts "<msg>"` | Preview a reply without Telegram — see [Model providers](#model-providers) |
 | `npx ts-node scripts/transcribe-test.ts <audio>` | Check voice transcription against a local file |
+| `npx ts-node scripts/eval.ts [-n 2]` | Replay `evals/cases.json` through the real prompt and model; run after any prompt or model change (spends API calls) |
 
 ## Project structure
 

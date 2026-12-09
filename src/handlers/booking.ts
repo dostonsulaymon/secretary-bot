@@ -45,6 +45,8 @@ interface Booking {
   bizConnId: string;
   messageId: number;
   status: "picked" | "confirmed" | "declined";
+  /** When the contact picked it; an unconfirmed pick stops holding the slot after a day. */
+  at?: number;
 }
 
 function gcalLink(chatId: number, t: number): string {
@@ -79,12 +81,12 @@ export function registerBookingHandlers(bot: Bot): void {
       await ctx.answerCallbackQuery();
       return;
     }
-    if (!slotStillFree(new Date(t), MEETING_MIN)) {
+    if (!slotStillFree(new Date(t), MEETING_MIN, chatId)) {
       await ctx.answerCallbackQuery({ text: "⌛ This time is no longer available.", show_alert: true });
       return;
     }
     const label = slotLabel(new Date(t));
-    kvSet(`booking:${chatId}`, JSON.stringify({ t, bizConnId, messageId: msg.message_id, status: "picked" } satisfies Booking));
+    kvSet(`booking:${chatId}`, JSON.stringify({ t, bizConnId, messageId: msg.message_id, status: "picked", at: Date.now() } satisfies Booking));
     await ctx.answerCallbackQuery({ text: `✓ ${label}` });
     await ctx.api
       .editMessageReplyMarkup(chatId, msg.message_id, {

@@ -1,4 +1,5 @@
 import type { Api } from "grammy";
+import { chatSource } from "../profile/resources";
 import { generateJson } from "../ai";
 import { chatLabel, db, kvGet, kvSet } from "../store/db";
 import { getHistory } from "../store/sessions";
@@ -97,6 +98,7 @@ export function leadContext(key: string): string {
 function card(l: LeadRow): string {
   return [
     `${chatLabel(l.chat_id)}${l.summary ? ` — ${l.summary}` : ""}`,
+    ...(chatSource(l.chat_id) ? [`  Came from: ${chatSource(l.chat_id)}`] : []),
     ...FIELDS.map((f) => `  ${f[0]!.toUpperCase()}${f.slice(1)}: ${l[f] ?? "—"}`),
   ].join("\n");
 }
@@ -154,7 +156,7 @@ export async function maybeUpdateLead(api: Api, key: string, chatId: number): Pr
     if (next.status === "qualified") {
       await api.sendMessage(OWNER_USER_ID, `✅ Lead ready — all four details are in:\n\n${card(next)}`);
     } else if (!prev) {
-      await api.sendMessage(OWNER_USER_ID, `🧲 Possible client:\n\n${card(next)}\n\nI'll find out the rest as we talk.`);
+      await api.sendMessage(OWNER_USER_ID, `🧲 Possible client:\n\n${card(next)}\n\nI'll find out the rest as we talk.`, { disable_notification: true });
     }
   } catch (err) {
     console.warn(`Lead check failed for ${key}: ${(err as Error).message}`);

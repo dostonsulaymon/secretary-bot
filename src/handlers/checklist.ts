@@ -48,5 +48,5 @@ export async function reportChecklistTicks(api: Api, msg: Message): Promise<void
     ...unticked.map((t) => `  ↩️ ${t}`),
     remaining !== undefined ? (remaining === 0 ? "  All done 🎉" : `  ${remaining} left`) : null,
   ].filter(Boolean);
-  await api.sendMessage(OWNER_USER_ID, lines.join("\n")).catch(() => undefined);
+  await api.sendMessage(OWNER_USER_ID, lines.join("\n"), { disable_notification: true }).catch(() => undefined);
 }

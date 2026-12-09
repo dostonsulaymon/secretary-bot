@@ -1,6 +1,18 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Message } from "../store/sessions";
 import { sanitizeReply, type MediaPart } from "./shared";
+import { kvGet, kvSet } from "../store/db";
+import { localDay } from "../store/activity";
+
+/** Today's token use (owner-local day), for /status. */
+export function tokensToday(): { in: number; out: number; calls: number } {
+  return JSON.parse(kvGet(`tokens:${localDay()}`) ?? '{"in":0,"out":0,"calls":0}');
+}
+
+function recordUsage(u: { input_tokens?: number | null; output_tokens?: number | null }): void {
+  const t = tokensToday();
+  kvSet(`tokens:${localDay()}`, JSON.stringify({ in: t.in + (u.input_tokens ?? 0), out: t.out + (u.output_tokens ?? 0), calls: t.calls + 1 }));
+}
 
 /**
  * Claude backend. In an Uzbek/Russian bake-off on the production prompt it wrote the
@@ -56,6 +68,7 @@ async function ask(
     betas: ["server-side-fallback-2026-07-01"],
     fallbacks: "default",
   });
+  recordUsage(response.usage);
   if (response.stop_reason === "refusal") {
     throw new Error(`Claude declined (${response.stop_details?.category ?? "no category"})`);
   }

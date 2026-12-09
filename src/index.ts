@@ -6,6 +6,7 @@ import { registerApprovalHandlers } from "./handlers/approval";
 import { registerLearnHandlers } from "./handlers/learn";
 import { registerPanelHandlers } from "./handlers/panel";
 import { registerBookingHandlers } from "./handlers/booking";
+import { kvSet } from "./store/db";
 import { startDailyDigest } from "./handlers/digest";
 import { startCalendarSync } from "./profile/calendar";
 import { reportProviders } from "./ai";
@@ -19,6 +20,12 @@ if (!Number.isFinite(Number(process.env.OWNER_USER_ID))) {
 }
 
 const bot = new Bot(token);
+
+// For /status: when Telegram last delivered anything at all.
+bot.use((_ctx, next) => {
+  kvSet("last_update", String(Date.now()));
+  return next();
+});
 
 // Order matters only for clarity; business_* and message are distinct update types.
 registerBusinessHandlers(bot);
@@ -38,6 +45,19 @@ startCalendarSync();
 bot.catch((err) => {
   console.error(`Error while handling update ${err.ctx.update.update_id}:`, err.error);
 });
+
+// HEARTBEAT_URL: an uptime monitor's ping URL (e.g. healthchecks.io). Pinged every minute
+// while polling runs; when the pings stop, the monitor alerts the owner — the bot can't
+// report its own death.
+function startHeartbeat(): void {
+  const url = process.env.HEARTBEAT_URL;
+  if (!url) return;
+  const ping = () => {
+    if (bot.isRunning()) fetch(url, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+  };
+  ping();
+  setInterval(ping, 60_000).unref?.();
+}
 
 async function main(): Promise<void> {
   // Long polling and webhooks are mutually exclusive — clear any stale webhook.
@@ -62,7 +82,10 @@ async function main(): Promise<void> {
       "edited_business_message",
       "deleted_business_messages",
     ],
-    onStart: (info) => console.log(`@${info.username} is live in Secretary Mode.`),
+    onStart: (info) => {
+      console.log(`@${info.username} is live in Secretary Mode.`);
+      startHeartbeat();
+    },
   });
 }
 

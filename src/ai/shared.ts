@@ -36,11 +36,12 @@ export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<
  *   2. Leading labels like "THOUGHT:", "REASONING:", "FINAL ANSWER:".
  */
 export function sanitizeReply(raw: string): string {
-  // Drop complete <think>…</think> blocks, plus an unterminated one (truncated output).
+  // Drop complete reasoning blocks, plus an unterminated one (truncated output). Claude
+  // Opus 5.5 was seen prefixing a reply with "<analysis>…</analysis>" in the 2026-12-09 eval.
   let text = raw
-    .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, "")
-    .replace(/^[\s\S]*?<\/(?:think|thinking|reasoning)>/i, "")
-    .replace(/<(?:think|thinking|reasoning)>[\s\S]*$/i, "")
+    .replace(/<(think|thinking|reasoning|analysis|scratchpad|reflection|reflect|plan|notes|thought)>[\s\S]*?<\/\1>/gi, "")
+    .replace(/^[\s\S]*?<\/(?:think|thinking|reasoning|analysis|scratchpad|reflection|reflect|plan|notes|thought)>/i, "")
+    .replace(/<(?:think|thinking|reasoning|analysis|scratchpad|reflection|reflect|plan|notes|thought)>[\s\S]*$/i, "")
     .trim();
 
   const labels = /^(thought|thinking|reasoning|analysis|final answer|answer|response)\s*:/i;

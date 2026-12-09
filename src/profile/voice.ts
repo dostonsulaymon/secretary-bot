@@ -76,7 +76,8 @@ export function buildSystemPrompt(basePrompt: string): string {
   sections.push(
     "LANGUAGE RULE — this overrides the examples above: reply in the SAME language the " +
       "sender just used. The examples show tone and length only, never which language to " +
-      "use. If they write Uzbek, reply Uzbek; Russian, reply Russian; English, reply English.",
+      "use. If they write Uzbek, reply Uzbek; Russian, reply Russian; English, reply English. " +
+      "Match their script too: Uzbek in Cyrillic gets Cyrillic back, Uzbek in Latin gets Latin.",
   );
 
   sections.push(

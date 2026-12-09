@@ -13,6 +13,11 @@ import {
   type ContactExample,
 } from "../profile/contacts";
 import { leadsReport } from "./leads";
+import { APPROVAL_MODE } from "./approval";
+import { tokensToday } from "../ai/anthropic";
+import { db, kvGet } from "../store/db";
+import { enabledConnections } from "../store/connections";
+import { localDay, readDay } from "../store/activity";
 import { sendChecklist } from "./checklist";
 import {
   addFact,
@@ -40,6 +45,7 @@ interface ParsedCommand {
   name?: string | null;
   relationship?: string | null;
   gender?: "male" | "female" | null;
+  register?: "sen" | "siz" | null;
   tone?: string | null;
   notes?: string | null;
   mode?: "auto" | "draft" | "off" | null;
@@ -61,7 +67,7 @@ const pending = new Map<number, Pending>();
 
 const PARSER_PROMPT = `You parse the bot owner's instruction for managing their personal secretary bot.
 Return ONLY a JSON object with keys:
-{ "domain", "action", "target", "name", "relationship", "gender", "tone", "notes", "mode", "fact", "faqQuestion", "faqAnswer", "match", "title", "items" }
+{ "domain", "action", "target", "name", "relationship", "gender", "register", "tone", "notes", "mode", "fact", "faqQuestion", "faqAnswer", "match", "title", "items" }
 
 - domain: "contact" (managing a person) | "knowledge" (managing facts/FAQ about the owner) | "checklist" (send a checklist to someone) | "all" (both, for a full reset) | "unknown".
 - action: "set"/"add" to create or update, "get" to show one, "delete" to remove one, "list" to show all, "clear" to wipe everything in that domain, "unknown" if unclear.
@@ -69,7 +75,7 @@ Return ONLY a JSON object with keys:
 CONTACT fields (domain "contact"):
 - target: the person's @username or numeric id; if only a name is given, use the name; else null.
 - name: a human name (infer from @username if needed, e.g. "@ali_k" -> "Ali").
-- relationship, tone, notes: as described. gender: "male"/"female"/null. Unmentioned fields: null.
+- relationship, tone, notes: as described. gender: "male"/"female"/null. register: "sen" when he says he uses sen/ты/familiar with them, "siz" for siz/вы/polite, else null. Unmentioned fields: null.
 - mode: "auto" (reply on your own), "draft" (show me every reply first / drafts only / ask me first), "off" (don't reply to them / leave them to me / ignore). Null if not mentioned.
 
 KNOWLEDGE fields (domain "knowledge"):
@@ -82,6 +88,7 @@ CHECKLIST fields (domain "checklist", action "add"): target = the person; title 
 Examples:
 "send @ali a checklist for the logo: brand colors, old logo file, 3 examples he likes" -> {"domain":"checklist","action":"add","target":"@ali","name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"mode":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null,"title":"For the logo","items":["Brand colors","Old logo file","3 examples you like"]}
 "treat @ali as my client, formal, he's a he, never quote prices" -> {"domain":"contact","action":"set","target":"@ali","name":"Ali","relationship":"client","gender":"male","tone":"formal, professional","notes":"never quote a price","fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
+"use siz with @aziz_aka, he's older" -> {"domain":"contact","action":"set","target":"@aziz_aka","name":null,"relationship":null,"gender":"male","register":"siz","tone":null,"notes":"older than you","mode":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
 "drafts only for @mom" -> {"domain":"contact","action":"set","target":"@mom","name":"Mom","relationship":null,"gender":null,"tone":null,"notes":null,"mode":"draft","fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
 "don't reply to @boss at all" -> {"domain":"contact","action":"set","target":"@boss","name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"mode":"off","fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
 "who is @ali" -> {"domain":"contact","action":"get","target":"@ali","name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
@@ -101,6 +108,7 @@ In the transcript, the participant whose display name matches the contact handle
 Return ONLY JSON:
 {
   "relationship": "short phrase, e.g. close friend / younger brother / client" or null,
+  "register": "sen" if the owner addresses them as sen/ты, "siz" if siz/вы, null if you can't tell,
   "tone": "short phrase describing how the owner talks to them, e.g. casual, warm, joking, informal Uzbek, uses emojis" or null,
   "examples": [ { "them": "<their message>", "me": "<owner's reply, verbatim>" }, ... up to ${MAX_CONTACT_EXAMPLES} representative pairs ]
 }
@@ -108,6 +116,7 @@ Use the owner's ACTUAL words for "me", verbatim. Pick the pairs that best captur
 
 interface LearnResult {
   relationship?: string | null;
+  register?: string | null;
   tone?: string | null;
   examples?: unknown;
 }
@@ -137,6 +146,7 @@ export const MODE_LABEL = { auto: "🤖 automatic", draft: "📝 drafts only", o
 function contactCard(key: string, c: Contact): string {
   const lines = [`${key}`, `  Name: ${c.name ?? "—"}`, `  Relationship: ${c.relationship ?? "—"}`];
   if (c.gender) lines.push(`  Gender: ${c.gender}`);
+  if (c.register) lines.push(`  Addresses them as: ${c.register}`);
   if (c.tone) lines.push(`  Tone: ${c.tone}`);
   if (c.notes) lines.push(`  Notes: ${c.notes}`);
   if (c.mode) lines.push(`  Replies: ${MODE_LABEL[c.mode]}`);
@@ -148,6 +158,30 @@ function parseJsonLoose(raw: string): ParsedCommand {
   return JSON.parse(cleaned) as ParsedCommand;
 }
 
+function ago(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  return m < 1 ? "just now" : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+
+function statusText(): string {
+  const last = Number(kvGet("last_update") ?? 0);
+  const conns = enabledConnections();
+  const pending = (db.prepare("SELECT COUNT(*) AS n FROM drafts WHERE status = 'pending'").get() as { n: number }).n;
+  const today = readDay(localDay());
+  const count = (dir: string) => today.filter((e) => e.dir === dir).length;
+  const t = tokensToday();
+  return [
+    "🩺 Status",
+    `• Up ${process.uptime() < 60 ? "under a minute" : ago(process.uptime() * 1000).replace(" ago", "")}; last Telegram update ${last ? ago(Date.now() - last) : "never"}`,
+    conns.length
+      ? `• Connected: ${conns.map((c) => (c.canReply ? "✅ can reply" : "⚠️ no reply right")).join(", ")}`
+      : "• ⚠️ No business connection",
+    `• Approval mode: ${APPROVAL_MODE} · drafts waiting on you: ${pending}`,
+    `• Today: ${count("in")} in · ${count("out")} sent · ${count("held")} held · ${count("skipped")} left unanswered · ${count("fail")} failed`,
+    `• Claude today: ${t.calls} calls, ${t.in.toLocaleString("en")} in / ${t.out.toLocaleString("en")} out tokens`,
+  ].join("\n");
+}
+
 function stripNulls(obj: Record<string, unknown>): Contact {
   return Object.fromEntries(
     Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== ""),
@@ -155,6 +189,10 @@ function stripNulls(obj: Record<string, unknown>): Contact {
 }
 
 export async function handleOwnerMessage(ctx: Context, ownerId: number, text: string): Promise<void> {
+  if (/^\/status\b/i.test(text.trim())) {
+    await ctx.reply(statusText());
+    return;
+  }
   if (/^\/leads\b/i.test(text.trim())) {
     await ctx.reply(leadsReport());
     return;
@@ -252,6 +290,7 @@ async function handleLearn(ctx: Context, ownerId: number, text: string): Promise
 
   const rel = parsed.relationship ?? null;
   const tone = parsed.tone ?? null;
+  const register = parsed.register === "sen" || parsed.register === "siz" ? parsed.register : null;
 
   if (!examples.length && !rel && !tone) {
     await ctx.reply("I couldn't pull much from that — try pasting more of the conversation.");
@@ -260,7 +299,7 @@ async function handleLearn(ctx: Context, ownerId: number, text: string): Promise
 
   pending.set(ownerId, {
     commit: () => {
-      if (rel || tone) upsertContact(target, stripNulls({ relationship: rel, tone }));
+      if (rel || tone || register) upsertContact(target, stripNulls({ relationship: rel, tone, register }));
       const res = addContactExamples(target, examples);
       return res
         ? `✅ Learned ${res.count} example(s) for ${res.key}.`
@@ -272,6 +311,7 @@ async function handleLearn(ctx: Context, ownerId: number, text: string): Promise
     `From your chat with ${target}, here's what I picked up:`,
     rel ? `• Relationship: ${rel}` : null,
     tone ? `• Tone: ${tone}` : null,
+    register ? `• You call them: ${register}` : null,
     `• ${examples.length} example exchange(s)`,
     "",
     'Save this to their profile? Reply "yes".',
@@ -455,6 +495,7 @@ async function handleContact(ctx: Context, ownerId: number, cmd: ParsedCommand):
         name: cmd.name,
         relationship: cmd.relationship,
         gender: cmd.gender,
+        register: cmd.register === "sen" || cmd.register === "siz" ? cmd.register : null,
         tone: cmd.tone,
         notes: cmd.notes,
         mode: cmd.mode && ["auto", "draft", "off"].includes(cmd.mode) ? cmd.mode : null,
@@ -490,6 +531,7 @@ function helpText(): string {
     '  (or tap 🤖 → Manage Bot inside any chat)',
     "",
     "🧲 Leads — /leads shows people asking about work, with task / volume / budget / deadline",
+    "🩺 /status — is it running, drafts waiting, today's counts and Claude usage",
     "",
     "📇 Facts about you",
     '• Add a fact — "add a fact: I don\'t work weekends"',

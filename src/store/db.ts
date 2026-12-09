@@ -87,6 +87,12 @@ export function kvSet(k: string, v: string): void {
   putKv.run(k, v);
 }
 
+const kvByPrefix = db.prepare("SELECT k, v FROM kv WHERE k >= ? AND k < ?");
+
+export function kvPrefix(prefix: string): Array<{ k: string; v: string }> {
+  return kvByPrefix.all(prefix, prefix + "\uffff") as Array<{ k: string; v: string }>;
+}
+
 export interface ChatInfo {
   chatId: number;
   bizConnId: string;

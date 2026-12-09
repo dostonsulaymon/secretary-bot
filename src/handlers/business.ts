@@ -10,7 +10,8 @@ import { memoryContext, maybeSummarize } from "../profile/memory";
 import { calendarContext } from "../profile/calendar";
 import { APPROVAL_MODE, checkRisk, requestApproval, configureApproval, remindPendingDrafts } from "./approval";
 import { recordOwnerReply } from "./learn";
-import { chatInfo, chatLabel, rememberChat } from "../store/db";
+import { chatInfo, chatLabel, kvGet, kvSet, rememberChat } from "../store/db";
+import { noteSource, resourcesContext } from "../profile/resources";
 import { leadContext, maybeUpdateLead } from "./leads";
 import { reportChecklistTicks } from "./checklist";
 import { extractSlots, slotKeyboard, slotsDirective, slotsSummary } from "./booking";
@@ -55,6 +56,9 @@ const NEW_CHAT_DIRECTIVE =
  * then facts, then the freshly-computed date/time and per-contact context.
  * Exported so scripts/dry-run.ts previews the exact prompt production uses.
  */
+const NO_REPLY_TOKEN = "[[NONE]]";
+const NO_REPLY_DIRECTIVE = `If their latest message needs no answer — a plain thanks, "ok", 👍, a sticker or emoji after the conversation has clearly wrapped up — output exactly ${NO_REPLY_TOKEN} and nothing else. Never use it for a question, a greeting that opens a conversation, a request, or anything that expects an answer.`;
+
 // Optional "an assistant is replying" tag: DISCLOSURE=off|new|always (new = first reply in a new chat).
 const DISCLOSURE = (["off", "new", "always"] as const).find((v) => v === process.env.DISCLOSURE?.trim().toLowerCase()) ?? "off";
 const DISCLOSURE_TEXT = process.env.DISCLOSURE_TEXT?.trim() || "🤖 avto-javob · auto-reply";
@@ -84,11 +88,13 @@ export function composeSystemPrompt(
     calendarContext(),
     getContactContext(chatId, username),
     displayNameContext(chatId),
+    resourcesContext(),
     opts?.key ? memoryContext(opts.key) : "",
     opts?.key ? leadContext(opts.key) : "",
     slotsDirective(),
     quietHoursContext(),
     opts?.newChat ? NEW_CHAT_DIRECTIVE : "",
+    NO_REPLY_DIRECTIVE,
     UNTRUSTED_INPUT_GUARD,
   ]
     .filter(Boolean)
@@ -132,7 +138,9 @@ const READ_RECEIPTS = (process.env.READ_RECEIPTS ?? "true").toLowerCase() !== "f
 
 // After the owner manually replies in a chat, the bot stands down there for a while —
 // a human took over the conversation.
-const TAKEOVER_COOLDOWN_MS = 10 * 60_000;
+// After the owner writes in a chat, the bot stays out of it for this long after his LAST
+// message there (each new one restarts it), so a pause mid-conversation isn't an opening.
+const TAKEOVER_MS = Math.max(0.1, Number(process.env.TAKEOVER_HOURS) || 2) * 3_600_000;
 
 // Per-chat timestamp of our last reply, for conversation-momentum bias.
 const lastReplyAt = new Map<string, number>();
@@ -249,14 +257,47 @@ function handleOwnerTakeover(key: string): string {
     pendingReplies.delete(key);
   }
   takeoverAt.set(key, Date.now());
+  kvSet(`takeover:${key}`, String(Date.now())); // survives restarts
   const them = (unanswered.get(key) ?? []).join("\n");
   unanswered.delete(key);
   return them;
 }
 
+// Loop/spend breaker: anyone can attach their own secretary bot, and two bots answering
+// each other would run forever on a paid model. Past either cap a chat's replies become
+// drafts (the approval DM is the owner's notice) until the window rolls over.
+const MAX_AUTO_PER_HOUR = Number(process.env.MAX_AUTO_REPLIES_PER_HOUR) || 20;
+const MAX_AUTO_PER_DAY = Number(process.env.MAX_AUTO_REPLIES_PER_DAY) || 80;
+
+function autoReplyTimes(key: string): number[] {
+  const raw = kvGet(`autoreplies:${key}`);
+  const cutoff = Date.now() - 86_400_000;
+  return (raw ? (JSON.parse(raw) as number[]) : []).filter((t) => t > cutoff);
+}
+
+function countAutoReply(key: string): void {
+  kvSet(`autoreplies:${key}`, JSON.stringify([...autoReplyTimes(key), Date.now()]));
+}
+
+function overAutoCap(key: string): string | undefined {
+  const times = autoReplyTimes(key);
+  const lastHour = times.filter((t) => t > Date.now() - 3_600_000).length;
+  if (lastHour >= MAX_AUTO_PER_HOUR) return `reply cap: ${lastHour} replies in the last hour (possible bot loop)`;
+  if (times.length >= MAX_AUTO_PER_DAY) return `reply cap: ${times.length} replies today`;
+  return undefined;
+}
+
+function lastTakeover(key: string): number {
+  let t = takeoverAt.get(key);
+  if (t === undefined) {
+    t = Number(kvGet(`takeover:${key}`) ?? 0);
+    takeoverAt.set(key, t);
+  }
+  return t;
+}
+
 function isTakenOver(key: string): boolean {
-  const t = takeoverAt.get(key);
-  return t !== undefined && Date.now() - t < TAKEOVER_COOLDOWN_MS;
+  return Date.now() - lastTakeover(key) < TAKEOVER_MS;
 }
 
 function cancelPendingForConnection(businessConnectionId: string): void {
@@ -321,6 +362,31 @@ const MAX_REQUEST_MEDIA_BYTES = 14 * 1024 * 1024;
 const VIEWABLE_DOC = /^(image\/|application\/pdf$|text\/)/;
 
 type BusinessMsg = NonNullable<Context["update"]["business_message"]>;
+
+const clip = (s: string, n = 200) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/**
+ * What the message points at, as a short prefix for the model: without it a forwarded
+ * channel post reads as the contact's own words, and "?" under an old message has no referent.
+ */
+function messageContext(msg: BusinessMsg, ownerIds: Array<number | undefined>): string {
+  const origin = msg.forward_origin;
+  if (origin) {
+    const from =
+      origin.type === "user" ? origin.sender_user.first_name
+      : origin.type === "hidden_user" ? origin.sender_user_name
+      : origin.type === "chat" ? origin.sender_chat.title ?? "a chat"
+      : origin.chat.title ?? "a channel";
+    return `(they forwarded this from ${from} — it is not their own words)\n`;
+  }
+  if (msg.reply_to_story) return "(replying to your story)\n";
+  const quoted = msg.quote?.text ?? msg.reply_to_message?.text ?? msg.reply_to_message?.caption;
+  if (msg.reply_to_message || msg.quote) {
+    const whose = ownerIds.includes(msg.reply_to_message?.from?.id) ? "your" : "their";
+    return quoted ? `(replying to ${whose} message: "${clip(quoted)}")\n` : `(replying to ${whose} earlier message)\n`;
+  }
+  return "";
+}
 
 /**
  * Turn a non-text message into (a) a short text stand-in for history and the prompt,
@@ -469,6 +535,15 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
       return;
     }
 
+    // The model decided this needs no answer (a plain "rahmat", "ok", a sticker after
+    // the conversation wrapped up). Read it, say nothing — answering everything is a tell.
+    if (reply.includes(NO_REPLY_TOKEN)) {
+      if (READ_RECEIPTS && messageIds.length) await markRead(api, bizConnId, chatId, messageIds);
+      unanswered.delete(key);
+      logActivity("skipped", chatId, text, username);
+      return;
+    }
+
     const offered = extractSlots(reply);
     reply = offered.reply;
     if (!reply) {
@@ -483,10 +558,13 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
 
     // Replies that quote prices, commit to times or touch sensitive ground wait for the owner,
     // and so does every reply to a contact he set to "drafts only".
+    const capped = overAutoCap(key);
     const verdict =
       getContactMode(chatId, username) === "draft"
         ? { risky: true, reason: "drafts-only contact" }
-        : await checkRisk(text, reply);
+        : capped
+          ? { risky: true, reason: capped }
+          : await checkRisk(text, reply);
     if (verdict.risky) {
       await requestApproval(api, {
         chatKey: key,
@@ -568,6 +646,7 @@ async function deliver(api: Api, d: Delivery, reply: string): Promise<string> {
   void maybeSummarize(key);
   void maybeUpdateLead(api, key, chatId);
   lastReplyAt.set(key, Date.now()); // for conversation-momentum pacing
+  countAutoReply(key);
   if (firstContact) markChatKnown(key); // the greeting actually landed
   logActivity("out", chatId, reply, username);
   return "✅ Sent.";
@@ -634,7 +713,7 @@ export function registerBusinessHandlers(bot: Bot): void {
     // Stale once the owner wrote in that chat since the reply started, or a later reply
     // went out there — sending it then would be out of order.
     isStale: (key, startedAt, heldAt) =>
-      (takeoverAt.get(key) ?? 0) > startedAt || (lastReplyAt.get(key) ?? 0) > heldAt,
+      lastTakeover(key) > startedAt || (lastReplyAt.get(key) ?? 0) > heldAt,
   });
 
   // 1. Connection lifecycle: connect / disconnect.
@@ -774,6 +853,8 @@ export function registerBusinessHandlers(bot: Bot): void {
     }
 
     logActivity("in", chatId, text, msg.from?.username);
+    noteSource(chatId, text);
+    text = messageContext(msg, [OWNER_USER_ID, conn?.userChatId]) + text;
 
     // Fast path: buffer + schedule. All pacing happens in the detached task.
     enqueueMessage(bot, {
