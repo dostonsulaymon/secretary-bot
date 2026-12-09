@@ -43,6 +43,12 @@ Secretary Bot uses Telegram's [Business Mode](https://core.telegram.org/bots#bus
 - 🪞 **Learns from your own replies** — when you answer someone yourself, that exchange is kept; after 5, you get one tap to save them as examples of how you talk to that person.
 - 🖼️ **Sees attachments** — photos, screenshots, PDFs, text files, videos and round video messages are passed to the model; stickers, locations and contacts become short text cues.
 - 📅 **Real availability** — reads your calendar's secret iCal address and answers "are you free tomorrow?" from real busy blocks (titles stay private by default).
+- 🎚️ **Who gets auto-replies** — per person: automatic, drafts only, or off. Say it in plain words ("drafts only for @mom") or tap **Manage Bot** inside any chat. Optional "auto-reply" tag (`DISCLOSURE`).
+- 🧲 **Lead intake** — spots people asking about your work, finds out task, volume, budget and deadline one question at a time, and DMs you when a lead appears and when it's complete (`/leads`).
+- 🗓️ **Meeting slots** — when someone wants to meet, the reply carries buttons with your real free times; they pick, you confirm with one tap, and they get a confirmation in your voice. The model never invents a time.
+- 📨 **Follow-up nudges** — the nightly digest lists chats that went quiet after your last message, each with a ready nudge for you to send.
+- ☑️ **Checklists as you** — "send @ali a checklist: colors, old logo, examples" sends a real Telegram checklist from your account, and you hear about every tick.
+- 🛡️ **Prompt-injection resistant** — anything a contact sends is treated as data; it won't reveal your notes, other chats, calendar or instructions.
 - ✏️ **Edit- and delete-aware** — an edit before the reply changes what it answers; an edit after is noted for the next reply; a message deleted before the reply cancels it.
 - ⏰ **Time-aware** — grounded with your real local date/time, so it never fabricates "what time is it?"
 - 🔇 **No leaked reasoning** — Gemini's internal thinking is disabled and sanitized so only the final message is sent.

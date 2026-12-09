@@ -4,6 +4,8 @@ import { registerBusinessHandlers, refreshConnections, remindPendingDrafts } fro
 import { registerDirectHandlers } from "./handlers/direct";
 import { registerApprovalHandlers } from "./handlers/approval";
 import { registerLearnHandlers } from "./handlers/learn";
+import { registerPanelHandlers } from "./handlers/panel";
+import { registerBookingHandlers } from "./handlers/booking";
 import { startDailyDigest } from "./handlers/digest";
 import { startCalendarSync } from "./profile/calendar";
 import { reportProviders } from "./ai";
@@ -23,6 +25,8 @@ registerBusinessHandlers(bot);
 registerDirectHandlers(bot);
 registerApprovalHandlers(bot); // Send / Edit / I'll answer buttons on held drafts
 registerLearnHandlers(bot); // Save / Skip buttons on learned voice examples
+registerPanelHandlers(bot); // reply-mode buttons from the in-chat Manage Bot bar
+registerBookingHandlers(bot); // meeting-slot buttons (contact) and Confirm / Decline (owner)
 
 // Nightly "what did my secretary do today?" report to the owner.
 startDailyDigest(bot);

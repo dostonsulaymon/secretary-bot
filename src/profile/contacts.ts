@@ -20,7 +20,19 @@ export interface Contact {
   tone?: string;
   notes?: string;
   examples?: ContactExample[];
+  /** auto = reply on its own · draft = every reply waits for the owner · off = stay out of this chat. */
+  mode?: ContactMode;
 }
+
+export type ContactMode = "auto" | "draft" | "off";
+export const CONTACT_MODES: readonly ContactMode[] = ["auto", "draft", "off"];
+
+function parseMode(raw: string | undefined, fallback: ContactMode): ContactMode {
+  const v = (raw ?? "").trim().toLowerCase();
+  return (CONTACT_MODES as readonly string[]).includes(v) ? (v as ContactMode) : fallback;
+}
+/** Mode for anyone without their own (AUDIENCE_DEFAULT=auto|draft|off). */
+export const DEFAULT_MODE = parseMode(process.env.AUDIENCE_DEFAULT, "auto");
 
 // Most recent example exchanges to keep per contact (rolling window).
 export const MAX_CONTACT_EXAMPLES = 10;
@@ -78,6 +90,18 @@ export function getContactContext(chatId: number, username?: string): string {
     return `You don't recognize this person — they're not in your saved contacts. ${defaults.tone}`;
   }
   return "";
+}
+
+export function getContactMode(chatId: number, username?: string): ContactMode {
+  const c = contacts[String(chatId)] ?? (username ? contacts["@" + username.toLowerCase()] : undefined);
+  return c?.mode ?? DEFAULT_MODE;
+}
+
+/** Set a chat's mode, keyed by its numeric id (what the in-chat Manage Bot button gives us). */
+export function setContactMode(chatId: number, mode: ContactMode): void {
+  const key = String(chatId);
+  contacts[key] = { ...(contacts[key] ?? {}), mode };
+  persist();
 }
 
 // --- Owner-facing mutations (persist to disk) ---

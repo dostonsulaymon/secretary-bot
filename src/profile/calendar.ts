@@ -111,3 +111,97 @@ export function calendarContext(): string {
     (SHOW_TITLES ? "" : " Never say what the busy blocks are — just that you're busy then.")
   );
 }
+
+// ── Free slots for meeting offers ────────────────────────────────────────────
+// WORK_HOURS="10:00-19:00" and WORK_DAYS="1-5" (ISO weekdays, 1 = Monday), owner-local.
+const [WORK_FROM, WORK_TO] = (() => {
+  const m = (process.env.WORK_HOURS ?? "10:00-19:00").match(/^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/);
+  return m ? [Number(m[1]) * 60 + Number(m[2]), Number(m[3]) * 60 + Number(m[4])] : [600, 1140];
+})();
+const WORK_DAYS = (() => {
+  const raw = process.env.WORK_DAYS ?? "1-5";
+  const days = new Set<number>();
+  for (const part of raw.split(",")) {
+    const [a, b] = part.split("-").map(Number);
+    if (a === undefined || !Number.isInteger(a)) continue;
+    for (let d = a; d <= (Number.isInteger(b) ? b! : a); d++) days.add(d);
+  }
+  return days.size ? days : new Set([1, 2, 3, 4, 5]);
+})();
+const MIN_LEAD_MS = 2 * 3_600_000; // never offer anything sooner than 2 hours from now
+
+const partsFmt = new Intl.DateTimeFormat("en-US", {
+  timeZone: OWNER_TIMEZONE,
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  weekday: "short",
+  hour12: false,
+});
+
+function localParts(t: number): { y: number; mo: number; d: number; wd: number } {
+  const p = Object.fromEntries(partsFmt.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+  const wd = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(p.weekday!) + 1;
+  return { y: Number(p.year), mo: Number(p.month), d: Number(p.day), wd };
+}
+
+/** Epoch ms for an owner-local wall-clock time. */
+function zoned(y: number, mo: number, d: number, minutes: number): number {
+  const guess = Date.UTC(y, mo - 1, d, 0, minutes);
+  const p = Object.fromEntries(partsFmt.formatToParts(new Date(guess)).map((x) => [x.type, x.value]));
+  const asUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute));
+  return guess - (asUtc - guess);
+}
+
+/** True when the calendar is configured and fresh enough to offer times from. */
+export function canOfferSlots(): boolean {
+  return Boolean(ICS_URL) && Date.now() - lastOk <= 3 * REFRESH_MS;
+}
+
+/** Up to `n` free starts in working hours over the synced days, spread across days. */
+export function freeSlots(n = 3, durationMin = 60, now = Date.now()): Date[] {
+  if (!canOfferSlots()) return [];
+  const isFree = (s: number) => {
+    const e = s + durationMin * 60_000;
+    return !blocks.some((b) => b.start.getTime() < e && b.end.getTime() > s);
+  };
+  const perDay: number[][] = [];
+  for (let day = 0; day < DAYS; day++) {
+    const { y, mo, d, wd } = localParts(now + day * 86_400_000);
+    if (!WORK_DAYS.has(wd)) continue;
+    const free: number[] = [];
+    for (let m = WORK_FROM; m + durationMin <= WORK_TO; m += 60) {
+      const s = zoned(y, mo, d, m);
+      if (s >= now + MIN_LEAD_MS && isFree(s)) free.push(s);
+    }
+    if (free.length) perDay.push(free);
+  }
+  // First free slot of each day, then later ones (≥3h apart) until we have n.
+  const picked = perDay.map((f) => f[0]!);
+  for (const f of perDay) for (const s of f) if (picked.length < n && picked.every((p) => Math.abs(p - s) >= 3 * 3_600_000)) picked.push(s);
+  return picked.sort((a, b) => a - b).slice(0, n).map((t) => new Date(t));
+}
+
+const slotFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: OWNER_TIMEZONE,
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+/** "12.12 15:00" — numeric, so it reads the same in Uzbek, Russian and English. */
+export function slotLabel(t: Date): string {
+  const p = Object.fromEntries(slotFmt.formatToParts(t).map((x) => [x.type, x.value]));
+  return `${p.day}.${p.month} ${p.hour}:${p.minute}`;
+}
+
+/** Is this start still free (re-checked when the contact taps a slot)? */
+export function slotStillFree(t: Date, durationMin = 60): boolean {
+  const s = t.getTime();
+  const e = s + durationMin * 60_000;
+  return s > Date.now() && !blocks.some((b) => b.start.getTime() < e && b.end.getTime() > s);
+}

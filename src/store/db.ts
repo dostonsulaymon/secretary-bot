@@ -86,3 +86,33 @@ export function kvGet(k: string): string | undefined {
 export function kvSet(k: string, v: string): void {
   putKv.run(k, v);
 }
+
+export interface ChatInfo {
+  chatId: number;
+  bizConnId: string;
+  username?: string;
+  name?: string;
+}
+
+/** Who a business chat belongs to — kept so the owner can refer to people by @username. */
+export function rememberChat(info: ChatInfo): void {
+  kvSet(`chat:${info.chatId}`, JSON.stringify(info));
+  if (info.username) kvSet(`user:${info.username.toLowerCase()}`, String(info.chatId));
+}
+
+export function chatInfo(chatId: number): ChatInfo | undefined {
+  const raw = kvGet(`chat:${chatId}`);
+  return raw ? (JSON.parse(raw) as ChatInfo) : undefined;
+}
+
+/** "@ali" or a numeric id → the chat we last saw it in. */
+export function findChat(ref: string): ChatInfo | undefined {
+  const t = ref.trim().replace(/^@/, "");
+  const id = /^\d+$/.test(t) ? t : kvGet(`user:${t.toLowerCase()}`);
+  return id ? chatInfo(Number(id)) : undefined;
+}
+
+export function chatLabel(chatId: number): string {
+  const c = chatInfo(chatId);
+  return c?.username ? `@${c.username}` : c?.name ?? `chat ${chatId}`;
+}

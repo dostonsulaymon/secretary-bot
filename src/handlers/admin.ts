@@ -12,6 +12,8 @@ import {
   type Contact,
   type ContactExample,
 } from "../profile/contacts";
+import { leadsReport } from "./leads";
+import { sendChecklist } from "./checklist";
 import {
   addFact,
   addFaq,
@@ -31,7 +33,7 @@ import {
  */
 
 interface ParsedCommand {
-  domain: "contact" | "knowledge" | "all" | "unknown";
+  domain: "contact" | "knowledge" | "checklist" | "all" | "unknown";
   action: "set" | "add" | "get" | "delete" | "list" | "clear" | "unknown";
   // contact
   target?: string | null;
@@ -40,38 +42,48 @@ interface ParsedCommand {
   gender?: "male" | "female" | null;
   tone?: string | null;
   notes?: string | null;
+  mode?: "auto" | "draft" | "off" | null;
   // knowledge
   fact?: string | null;
   faqQuestion?: string | null;
   faqAnswer?: string | null;
   match?: string | null;
+  // checklist
+  title?: string | null;
+  items?: string[] | null;
 }
 
 // One pending "save this?" confirmation per owner. commit() runs on "yes" and returns the reply.
 interface Pending {
-  commit: () => string;
+  commit: () => string | Promise<string>;
 }
 const pending = new Map<number, Pending>();
 
 const PARSER_PROMPT = `You parse the bot owner's instruction for managing their personal secretary bot.
 Return ONLY a JSON object with keys:
-{ "domain", "action", "target", "name", "relationship", "gender", "tone", "notes", "fact", "faqQuestion", "faqAnswer", "match" }
+{ "domain", "action", "target", "name", "relationship", "gender", "tone", "notes", "mode", "fact", "faqQuestion", "faqAnswer", "match", "title", "items" }
 
-- domain: "contact" (managing a person) | "knowledge" (managing facts/FAQ about the owner) | "all" (both, for a full reset) | "unknown".
+- domain: "contact" (managing a person) | "knowledge" (managing facts/FAQ about the owner) | "checklist" (send a checklist to someone) | "all" (both, for a full reset) | "unknown".
 - action: "set"/"add" to create or update, "get" to show one, "delete" to remove one, "list" to show all, "clear" to wipe everything in that domain, "unknown" if unclear.
 
 CONTACT fields (domain "contact"):
 - target: the person's @username or numeric id; if only a name is given, use the name; else null.
 - name: a human name (infer from @username if needed, e.g. "@ali_k" -> "Ali").
 - relationship, tone, notes: as described. gender: "male"/"female"/null. Unmentioned fields: null.
+- mode: "auto" (reply on your own), "draft" (show me every reply first / drafts only / ask me first), "off" (don't reply to them / leave them to me / ignore). Null if not mentioned.
 
 KNOWLEDGE fields (domain "knowledge"):
 - fact: a standalone fact about the owner, phrased in third person (e.g. "Doston doesn't work weekends"). Null if not adding a plain fact.
 - faqQuestion + faqAnswer: when the owner says how to answer a specific question. Null otherwise.
 - match: text to find when deleting a fact/FAQ (e.g. delete "the fact about weekends" -> match "weekend").
 
+CHECKLIST fields (domain "checklist", action "add"): target = the person; title = a short title in the language the owner used (or a sensible one); items = the list of tasks, each short. Null otherwise.
+
 Examples:
+"send @ali a checklist for the logo: brand colors, old logo file, 3 examples he likes" -> {"domain":"checklist","action":"add","target":"@ali","name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"mode":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null,"title":"For the logo","items":["Brand colors","Old logo file","3 examples you like"]}
 "treat @ali as my client, formal, he's a he, never quote prices" -> {"domain":"contact","action":"set","target":"@ali","name":"Ali","relationship":"client","gender":"male","tone":"formal, professional","notes":"never quote a price","fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
+"drafts only for @mom" -> {"domain":"contact","action":"set","target":"@mom","name":"Mom","relationship":null,"gender":null,"tone":null,"notes":null,"mode":"draft","fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
+"don't reply to @boss at all" -> {"domain":"contact","action":"set","target":"@boss","name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"mode":"off","fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
 "who is @ali" -> {"domain":"contact","action":"get","target":"@ali","name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
 "list my contacts" -> {"domain":"contact","action":"list","target":null,"name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
 "add a fact: I don't work weekends" -> {"domain":"knowledge","action":"add","target":null,"name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":"Doston doesn't work weekends","faqQuestion":null,"faqAnswer":null,"match":null}
@@ -120,11 +132,14 @@ function isNegative(t: string): boolean {
   return /^(n|no|nope|cancel|stop|don'?t|nah|bekor|yo'?q|нет|отмена)\b/i.test(t.trim());
 }
 
+export const MODE_LABEL = { auto: "🤖 automatic", draft: "📝 drafts only", off: "🚫 off (you answer)" } as const;
+
 function contactCard(key: string, c: Contact): string {
   const lines = [`${key}`, `  Name: ${c.name ?? "—"}`, `  Relationship: ${c.relationship ?? "—"}`];
   if (c.gender) lines.push(`  Gender: ${c.gender}`);
   if (c.tone) lines.push(`  Tone: ${c.tone}`);
   if (c.notes) lines.push(`  Notes: ${c.notes}`);
+  if (c.mode) lines.push(`  Replies: ${MODE_LABEL[c.mode]}`);
   return lines.join("\n");
 }
 
@@ -140,6 +155,10 @@ function stripNulls(obj: Record<string, unknown>): Contact {
 }
 
 export async function handleOwnerMessage(ctx: Context, ownerId: number, text: string): Promise<void> {
+  if (/^\/leads\b/i.test(text.trim())) {
+    await ctx.reply(leadsReport());
+    return;
+  }
   // Slash commands are handled directly — no need to spend a Gemini call parsing them.
   if (/^\/(start|help|commands)\b/i.test(text.trim())) {
     pending.delete(ownerId);
@@ -152,7 +171,7 @@ export async function handleOwnerMessage(ctx: Context, ownerId: number, text: st
   if (p) {
     if (isAffirmative(text)) {
       pending.delete(ownerId);
-      await ctx.reply(p.commit());
+      await ctx.reply(await p.commit());
       return;
     }
     if (isNegative(text)) {
@@ -177,6 +196,18 @@ export async function handleOwnerMessage(ctx: Context, ownerId: number, text: st
     return;
   }
 
+  if (cmd.domain === "checklist") {
+    const items = Array.isArray(cmd.items) ? cmd.items.filter((i): i is string => typeof i === "string" && i.trim() !== "") : [];
+    if (!cmd.target || !items.length) {
+      await ctx.reply('Tell me who and what, e.g. "send @ali a checklist: brand colors, old logo, examples".');
+      return;
+    }
+    const target = cmd.target;
+    const title = cmd.title?.trim() || "Checklist";
+    pending.set(ownerId, { commit: () => sendChecklist(ctx.api, target, title, items) });
+    await ctx.reply(`Send this to ${target} as you?\n\n☑️ ${title}\n${items.map((i) => `  ◻️ ${i}`).join("\n")}\n\nReply "yes" to send.`);
+    return;
+  }
   if (cmd.action === "clear") {
     await handleClear(ctx, ownerId, cmd.domain);
     return;
@@ -426,6 +457,7 @@ async function handleContact(ctx: Context, ownerId: number, cmd: ParsedCommand):
         gender: cmd.gender,
         tone: cmd.tone,
         notes: cmd.notes,
+        mode: cmd.mode && ["auto", "draft", "off"].includes(cmd.mode) ? cmd.mode : null,
       });
       const target = cmd.target!;
       const preview: Contact = { ...getContactByTarget(target), ...patch };
@@ -453,6 +485,11 @@ function helpText(): string {
     '• Learn from a real chat — "this is my chat with @bekzod:" then paste the conversation',
     '• Remove — "forget @ali"',
     '• View — "who is @ali" · "list my contacts"',
+    '• Reply mode — "drafts only for @mom" · "don\'t reply to @boss" · "auto for @ali"',
+    '• Checklist — "send @ali a checklist for the logo: brand colors, old logo, examples" (sent as you; I tell you when they tick)',
+    '  (or tap 🤖 → Manage Bot inside any chat)',
+    "",
+    "🧲 Leads — /leads shows people asking about work, with task / volume / budget / deadline",
     "",
     "📇 Facts about you",
     '• Add a fact — "add a fact: I don\'t work weekends"',

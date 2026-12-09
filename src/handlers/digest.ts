@@ -3,6 +3,7 @@ import { generateJson } from "../ai";
 import { readDay, localDay, type ActivityEntry } from "../store/activity";
 import { OWNER_TIMEZONE } from "../profile/schedule";
 import { kvGet, kvSet } from "../store/db";
+import { buildNudges, markNudged } from "./followups";
 
 /**
  * Nightly digest: once a day at DIGEST_HOUR (owner's timezone), DM the owner a
@@ -83,7 +84,8 @@ export async function sendDailyReport(bot: Bot): Promise<void> {
 
   const day = localDay();
   const entries = readDay(day);
-  if (!entries.length) return; // quiet day — no spam
+  const nudges = await buildNudges();
+  if (!entries.length && !nudges.length) return; // quiet day, nothing pending — no spam
 
   const chats = new Set(entries.map((e) => e.chatId));
   const people = [
@@ -92,22 +94,28 @@ export async function sendDailyReport(bot: Bot): Promise<void> {
   const fails = entries.filter((e) => e.dir === "fail").length;
   const takeovers = entries.filter((e) => e.dir === "takeover").length;
 
-  const extraction = await extractObligations(entries);
+  const extraction = entries.length ? await extractObligations(entries) : null;
   const commitments = asList(extraction?.commitments);
   const followups = asList(extraction?.followups);
 
   const lines = [
     `📊 Secretary report — ${day} (${OWNER_TIMEZONE})`,
-    `• ${chats.size} chat(s) · ${entries.filter((e) => e.dir === "in").length} in / ${entries.filter((e) => e.dir === "out").length} out`,
+    entries.length
+      ? `• ${chats.size} chat(s) · ${entries.filter((e) => e.dir === "in").length} in / ${entries.filter((e) => e.dir === "out").length} out`
+      : "• Quiet day.",
     people.length ? `• People: ${people.slice(0, 8).join(", ")}${people.length > 8 ? ` +${people.length - 8} more` : ""}` : null,
     fails ? `• ⚠️ ${fails} failed reply(ies)` : null,
     takeovers ? `• 🙋 You took over ${takeovers} time(s)` : null,
     commitments.length ? `• 💬 Commitments made:\n${commitments.map((c) => `   - ${c}`).join("\n")}` : null,
     followups.length ? `• 🔔 Worth following up:\n${followups.map((c) => `   - ${c}`).join("\n")}` : null,
+    nudges.length
+      ? `• 📨 Waiting on a reply (send these yourself — the bot can't write after 24h of silence):\n${nudges.map((n) => `   - ${n.line}`).join("\n")}`
+      : null,
   ].filter(Boolean);
 
   try {
     await bot.api.sendMessage(OWNER_USER_ID, lines.join("\n"));
+    markNudged(nudges);
   } catch (err) {
     console.error("Failed to deliver daily digest:", err);
   }
