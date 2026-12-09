@@ -87,7 +87,7 @@ export function getContactContext(chatId: number, username?: string): string {
 
   if (contact) return renderContact(contact);
   if (defaults?.tone) {
-    return `You don't recognize this person — they're not in your saved contacts. ${defaults.tone}`;
+    return `You have no saved notes about this person (they may still know you well). ${defaults.tone}`;
   }
   return "";
 }

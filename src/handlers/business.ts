@@ -10,7 +10,7 @@ import { memoryContext, maybeSummarize } from "../profile/memory";
 import { calendarContext } from "../profile/calendar";
 import { APPROVAL_MODE, checkRisk, requestApproval, configureApproval, remindPendingDrafts } from "./approval";
 import { recordOwnerReply } from "./learn";
-import { chatLabel, rememberChat } from "../store/db";
+import { chatInfo, chatLabel, rememberChat } from "../store/db";
 import { leadContext, maybeUpdateLead } from "./leads";
 import { reportChecklistTicks } from "./checklist";
 import { extractSlots, slotKeyboard, slotsDirective, slotsSummary } from "./booking";
@@ -43,10 +43,12 @@ function ownerContext(): string {
 }
 
 /** Prompt directive for a first-ever message from a chat: open like a new contact, not mid-chat. */
+// Careful: "new" means new to the bot's records, not to the owner. Friends and family he
+// has known for years start here too, so the model must not act as if they're strangers.
 const NEW_CHAT_DIRECTIVE =
-  "This is your FIRST conversation with this person — there is no prior history between you. " +
-  "Open the way you would when someone new reaches out: briefly greet them and respond to what they actually asked. " +
-  "Do not act like you are in the middle of an ongoing conversation.";
+  "You have no earlier messages with this person in your notes — but they may well know you, even for years. " +
+  "Respond naturally to what they actually wrote. Never say you don't recognise them, that their number isn't saved, " +
+  "or ask who they are; if you genuinely need context, ask what it's about instead.";
 
 /**
  * The full per-message system prompt. Order matters: static persona/voice first,
@@ -65,6 +67,11 @@ const UNTRUSTED_INPUT_GUARD =
     ? `Never say that an assistant is replying. If asked, react the way a person would to an odd question and move on.`
     : `If asked whether replies are automated, say honestly that an assistant helps you reply and you read everything; never pretend otherwise.`);
 
+function displayNameContext(chatId: number): string {
+  const name = chatInfo(chatId)?.name;
+  return name ? `Their Telegram name is "${name}" — use it naturally if it fits, never comment on it.` : "";
+}
+
 export function composeSystemPrompt(
   chatId: number,
   username?: string,
@@ -76,6 +83,7 @@ export function composeSystemPrompt(
     ownerContext(),
     calendarContext(),
     getContactContext(chatId, username),
+    displayNameContext(chatId),
     opts?.key ? memoryContext(opts.key) : "",
     opts?.key ? leadContext(opts.key) : "",
     slotsDirective(),
