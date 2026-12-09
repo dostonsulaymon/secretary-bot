@@ -8,8 +8,11 @@ import { consumeExportFile } from "./importFile";
 
 const OWNER_USER_ID = Number(process.env.OWNER_USER_ID);
 
-const DIRECT_REPLY =
-  "This bot is Doston's personal secretary. You can reach him by messaging him directly.";
+const OWNER_NAME = process.env.OWNER_NAME?.trim();
+
+const DIRECT_REPLY = OWNER_NAME
+  ? `This bot is ${OWNER_NAME}'s personal secretary. To reach ${OWNER_NAME}, message them directly.`
+  : "This bot is its owner's personal secretary. To reach the owner, message them directly.";
 
 /**
  * Handles normal (non-business) messages sent directly to the bot.

@@ -3,8 +3,8 @@ import { join } from "path";
 
 /**
  * Personal knowledge base: facts the bot may rely on, plus canned guidance for
- * common questions. Loaded at startup from facts.json (falls back to
- * facts.example.json) into in-memory arrays that are the source of truth;
+ * common questions. Loaded at startup from facts.json (empty when the
+ * file is absent) into in-memory arrays that are the source of truth;
  * mutations persist back to facts.json so the owner can edit by DMing the bot.
  */
 

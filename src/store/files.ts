@@ -2,11 +2,11 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { join } from "path";
 
 /**
- * Loads `<name>.json` from the working directory, falling back to `<name>.example.json`
- * only when the real file does not exist. A real file that exists but won't parse (a
- * crash mid-write, a typo from a hand edit) stops startup: silently loading the example
- * instead would put made-up facts and contacts in front of real people, and the next
- * save would overwrite the owner's file with them.
+ * Loads `<name>.json` from the working directory; `fallback` (empty) when it does not
+ * exist. The committed `<name>.example.json` is a format sample and is never read: its
+ * made-up facts and contacts would go out to real people as the owner's own. A real file
+ * that exists but won't parse (a crash mid-write, a typo from a hand edit) stops startup,
+ * because starting empty would let the next save overwrite the owner's file.
  */
 export function loadJsonFile<T>(name: string, fallback: T): T {
   const real = join(process.cwd(), `${name}.json`);
@@ -17,8 +17,6 @@ export function loadJsonFile<T>(name: string, fallback: T): T {
       throw new Error(`${name}.json exists but is not valid JSON (${(err as Error).message}). Fix it, then restart.`);
     }
   }
-  const example = join(process.cwd(), `${name}.example.json`);
-  if (existsSync(example)) return JSON.parse(readFileSync(example, "utf8")) as T;
   return fallback;
 }
 

@@ -83,10 +83,10 @@ async function extractObligations(entries: ActivityEntry[]): Promise<Extraction 
   }
 }
 
-// Once a week (Sunday's digest): what people outside contacts.json kept asking — free topic
-// research for videos and the channel — and which chat links brought new chats.
-const QUESTIONS_PROMPT = `You are given a week of messages that strangers (not saved contacts) sent to a creator who makes Uzbek videos about AI and runs a free Claude course.
-Group them into the most common QUESTIONS or topics they asked about — the kind that could become a video or a post. Ignore greetings and small talk.
+// Once a week (Sunday's digest): what people outside contacts.json kept asking — the owner's
+// next FAQ entries or posts — and which chat links brought new chats.
+const QUESTIONS_PROMPT = `You are given a week of messages that strangers (not saved contacts) sent to the owner of a Telegram account.
+Group them into the most common QUESTIONS or topics they asked about — the kind worth a prepared answer or a post. Ignore greetings and small talk.
 Return ONLY JSON: { "questions": [ { "topic": "short topic in English", "count": <number of messages>, "example": "one real message, verbatim, max 120 chars" } ] }
 At most 5, most frequent first. Empty array if nothing qualifies.`;
 

@@ -74,8 +74,6 @@ export interface ExistingState {
   voiceStyle: VoiceStyle;
   contactExamples: (chatId: string) => ContactExample[];
   contactName: (chatId: string) => string | undefined;
-  /** False when a write would create contacts.json out of contacts.example.json. */
-  contactsSafe: boolean;
 }
 
 export interface ContactPlan {
@@ -103,7 +101,6 @@ export interface ImportPlan {
   voiceExisting: number;
   style: VoiceStyle;
   contacts: ContactPlan[];
-  contactsBlocked: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -567,8 +564,7 @@ export function planImport(parsed: ParsedExport, existing: ExistingState): Impor
     voiceTo: chosen.at(-1)?.at ?? 0,
     voiceExisting: existing.voiceReplies.length,
     style,
-    contacts: existing.contactsSafe ? pickContacts(parsed.pairs, existing) : [],
-    contactsBlocked: !existing.contactsSafe,
+    contacts: pickContacts(parsed.pairs, existing),
   };
 }
 
@@ -585,10 +581,6 @@ export function currentState(): ExistingState {
     voiceStyle: voice.style ?? {},
     contactExamples: (chatId) => getContactByTarget(chatId)?.examples ?? [],
     contactName: (chatId) => getContactByTarget(chatId)?.name,
-    // contacts.ts loads contacts.example.json when contacts.json is absent and writes its
-    // whole in-memory book on any save — the placeholder people would become real contacts.
-    contactsSafe:
-      existsSync(join(process.cwd(), "contacts.json")) || !existsSync(join(process.cwd(), "contacts.example.json")),
   };
 }
 
@@ -658,12 +650,6 @@ export function formatPreview(plan: ImportPlan): string[] {
   const named = plan.contacts.filter((c) => c.newName).length;
   if (named) {
     lines.push(`  ${count(named, "contact")} without a name ${named === 1 ? "gets" : "get"} the name shown here.`);
-  }
-  if (plan.contactsBlocked) {
-    lines.push(
-      "  ⚠️ No contacts.json here — skipped, because saving would copy the placeholder people from " +
-        "contacts.example.json into it. Create contacts.json first, then import again.",
-    );
   }
 
   const style = Object.entries(plan.style).map(([field, value]) => `${field}: ${value}`);

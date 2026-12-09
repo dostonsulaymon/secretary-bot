@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to facts.json (gitignored) and fill with real facts about you. 'facts' are statements the bot may rely on to answer questions. 'faq' maps common questions to how you'd like them answered. The bot is told never to invent anything beyond these — so the more you add, the more it can handle without deflecting.",
+  "_comment": "Format sample only: the bot does not read this file, and these facts are invented. Your real facts.json (gitignored) is written by /setup or by telling the bot facts in plain words (see the README). If you write facts.json by hand, use this shape with YOUR real facts. 'facts' are statements the bot may rely on to answer questions. 'faq' maps common questions to how you'd like them answered. The bot is told never to invent anything beyond these — so the more you add, the more it can handle without deflecting.",
   "facts": [
     "You're a software engineer based in Tashkent, Uzbekistan.",
     "You don't take meetings or calls on Fridays.",

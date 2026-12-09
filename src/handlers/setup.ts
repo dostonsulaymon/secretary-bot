@@ -20,14 +20,14 @@ const STEPS: Step[] = [
   { kind: "fact", ask: "What do you NOT do or not take on? (so I never agree to it)", prefix: "I don't do" },
   { kind: "faq", ask: "When someone asks your price, what should I tell them? A range, or how you usually answer.", q: "How much does it cost? / Narxi qancha? / Сколько стоит?" },
   { kind: "faq", ask: "How long does a typical project take?", q: "How long will it take? / Qancha vaqt ketadi? / Сколько по времени?" },
-  { kind: "fact", ask: "Your course and channel: what are they, are they free, where do people find them?", prefix: "My course and channel" },
+  { kind: "fact", ask: "Which links do people ask you for (site, portfolio, channel, booking page)? Paste them with a word on each.", prefix: "Links people ask for" },
   { kind: "fact", ask: "Where are you based, and when do you usually work?", prefix: "Location and hours" },
   { kind: "fact", ask: "Anything else people often ask that I should know? (/skip if nothing)", prefix: "Also" },
   { kind: "voice", incoming: "salom, qalaysiz?", who: "a friend" },
-  { kind: "voice", incoming: "Assalomu alaykum, menga bot yasab bera olasizmi?", who: "a stranger who wants a bot" },
-  { kind: "voice", incoming: "Здравствуйте! Сколько стоит сделать чат-бота?", who: "a Russian-speaking client" },
+  { kind: "voice", incoming: "Assalomu alaykum, xizmatlaringiz haqida bilmoqchi edim", who: "a stranger asking about your work" },
+  { kind: "voice", incoming: "Здравствуйте! Сколько стоят ваши услуги?", who: "a Russian-speaking client" },
   { kind: "voice", incoming: "bro ertaga bo'shmisan?", who: "a close friend" },
-  { kind: "voice", incoming: "videongizni ko'rdim, zo'r ekan! kursingiz qayerda?", who: "a viewer of your video" },
+  { kind: "voice", incoming: "Sizni bir tanishim tavsiya qildi, bir narsa so'rasam maylimi?", who: "someone a friend sent to you" },
   { kind: "voice", incoming: "rahmat katta, yordam berganingiz uchun", who: "someone you helped" },
 ];
 
