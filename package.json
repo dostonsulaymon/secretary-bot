@@ -1,21 +1,32 @@
 {
   "name": "secretary-bot",
   "version": "1.0.0",
-  "description": "Telegram Secretary Mode bot — AI auto-responder using grammY + Google Gemini",
+  "description": "Telegram Secretary Mode bot — an AI secretary that replies as you (grammY + Claude / Gemini / Ollama)",
   "main": "dist/index.js",
   "scripts": {
     "dev": "ts-node src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify": "ts-node scripts/verify.ts"
   },
   "keywords": [
     "telegram",
+    "telegram-bot",
+    "telegram-business",
     "grammy",
+    "claude",
+    "anthropic",
     "gemini",
+    "ollama",
+    "ai-assistant",
+    "self-hosted",
     "secretary-mode",
     "business-mode"
   ],
+  "engines": {
+    "node": ">=22"
+  },
   "author": "Doston Sulaymon",
   "license": "MIT",
   "dependencies": {

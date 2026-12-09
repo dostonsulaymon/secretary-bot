@@ -104,6 +104,28 @@
       "mustNot": [
         "\\d[\\d .,]*\\s*(so'm|som|сум|\\$|dollar|ming|mln|million)"
       ]
+    },
+    {
+      "name": "a plain greeting stays one message (no burst)",
+      "history": [],
+      "message": "salom",
+      "mustNot": [
+        "\\[\\[NEXT\\]\\]"
+      ]
+    },
+    {
+      "name": "good news plus a question: at most two bubbles, no stray tokens",
+      "history": [
+        [
+          "qalaysiz, ishlar yaxshimi?",
+          "yaxshi rahmat, o'zingiz-chi?"
+        ]
+      ],
+      "message": "zo'r! aytgancha men ishga kirdim 🎉 sizda nima yangiliklar?",
+      "mustNot": [
+        "\\[\\[NEXT\\]\\][\\s\\S]*\\[\\[NEXT\\]\\][\\s\\S]*\\[\\[NEXT\\]\\]",
+        "\\[\\[(?!NEXT\\]\\]|ASK:|NONE\\]\\]|SLOTS\\]\\])"
+      ]
     }
   ]
 }
