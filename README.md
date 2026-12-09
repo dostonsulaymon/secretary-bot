@@ -38,6 +38,7 @@ The rule it is built on: answer alone only when the reply commits you to nothing
 | **It texts like a person** | Pauses, a "typing…" burst, two short messages instead of a paragraph, and silence after a plain "rahmat". In quiet hours it waits a few minutes before answering. |
 | **It keeps track of what you promised** | "Ertaga yuboraman", said by the bot or by you, goes on a list. You get a morning list, a ping 30 minutes before a promise that has a time, and `/promises` shows what is open. |
 | **Quiet hours** | Set `QUIET_HOURS` and a late message gets one short line that promises nothing, a few minutes later. What the bot sends you during those hours arrives without sound. The one exception is an emergency, which comes with sound. |
+| **You can hand it a job** | `/task @aziz find out his budget and deadline`. It works that into the chat, one natural question at a time, and sends you the answer. It can't write first, so a task moves when the other person writes. |
 | **A summary before you step back in** | **Catch me up** gives you up to five lines on what was said in your name and what is still open. |
 
 ## A day with it
@@ -47,6 +48,7 @@ The rule it is built on: answer alone only when the reply commits you to nothing
 | **09:00** | *On your plate today:* send Aziz the price list · call back about the contract. |
 | **14:02** | Aziz asks if you're free tomorrow. If you connected your calendar, it answers from your real busy times, in two short messages. |
 | **14:05** | He asks what a logo costs. Your notes have the price, but a price is yours to confirm: nothing goes out and you get the draft with **Send / Edit / I'll answer**. |
+| **15:20** | You told it `/task @aziz find out his budget and deadline` in the morning. He has now answered both: *Task done — they say «3 mln», by 20 December.* |
 | **16:30** | A stranger asks something your notes don't cover. It says it'll check, asks you once, and offers to remember your answer for next time. |
 | **19:10** | You reply to a friend yourself. It cancels its own reply, stays out of that chat for two hours, and later asks whether to keep your answers as examples of how you talk to him. |
 | **23:40** | A late "are you up?" gets one short line a few minutes later. It promises nothing. |
@@ -120,6 +122,7 @@ The hold, alert, takeover and promise paths above are exercised by [`npm run ver
 <details>
 <summary><b>📌 Reminders and follow-ups</b></summary>
 
+- **Tasks.** `/task @aziz find out his budget and deadline`, `/task @bek tell me when he sends the invoice`, `/task @ali tell him the meeting moved to Friday`. The goal is added to that chat's instructions until it is met, a model reads each new message against it, and the result comes to your DM marked as read from the chat, not verified. **Not done yet** reopens it; `/tasks` lists and cancels them. Up to three per chat; an unfinished one is closed and reported after `TASK_DAYS`.
 - **Promises.** Promises sent from your account, by the bot or by you, are picked out by the model and kept on a list. You get a ping 30 minutes before a promise that has a time, and one morning list of what's due. When it sees you deliver, it closes the promise. **Tomorrow** on a reminder postpones the reminder without changing what was promised. `/promises` shows what's open, and the model sees your recent open promises so it doesn't promise the same thing twice. Your own messages are checked in one batch per chat, about a minute after you stop typing.
 - **Unanswered chats come back to you.** Held drafts and unanswered chats (a failed reply, a voice note it couldn't hear, a chat you took over and went quiet in) come back to you at 1h, 6h and 20h, before Telegram's 24h reply window closes. Waiting messages are stored in SQLite, so a restart doesn't lose them; messages that arrive hours late become drafts marked with their age.
 - **Catch me up.** About to step into a chat the bot has been handling? Tap **Manage Bot → Catch me up** inside the chat (or send `/brief @ali`): up to five lines on what they want, what was said in your name and what's still open, plus any draft, unanswered message or promise waiting there.
@@ -189,20 +192,20 @@ Telegram calls the feature **Telegram Business → Chatbots**; BotFather calls t
 
 ## Quick start
 
-### 1. Get the code and start with empty notes
+### 1. Get the code
 
 ```bash
 git clone https://github.com/dostonsulaymon/secretary-bot.git
 cd secretary-bot
 npm install
 cp .env.example .env
-echo '{"facts":[],"faq":[]}' > facts.json
-echo '{"default":{"tone":"polite and friendly"},"contacts":{}}' > contacts.json
 ```
 
-In `.env` set `TELEGRAM_BOT_TOKEN`, `OWNER_USER_ID` (your numeric Telegram ID, from [@userinfobot](https://t.me/userinfobot)), one model key, and rewrite `SYSTEM_PROMPT` with your own name (the sample has the author's). The two `echo` lines start you with empty notes; without them the sample facts in `facts.example.json` are used as if they were yours.
+In `.env` set `TELEGRAM_BOT_TOKEN`, `OWNER_USER_ID` (your numeric Telegram ID, from [@userinfobot](https://t.me/userinfobot)), one model key, and put your own name in `SYSTEM_PROMPT` in place of `<Your Name>`. `OWNER_NAME` is optional: the name the bot uses when it speaks about you, for example to someone who writes to the bot itself instead of to you.
 
-This is the author's working bot. A few texts still assume him: the reply strangers get when they write to the bot directly, the `/setup` questions (one asks about "your course and channel", and the sample messages are in Uzbek and Russian), the weekly "what strangers asked" summary, and the default `LEAD_TOPIC`. Set `LEAD_TOPIC` in `.env`; the rest are in `src/handlers/direct.ts`, `src/handlers/setup.ts` and `src/handlers/digest.ts`.
+The bot starts with empty notes: no facts and no contacts until you teach it (step 6). The committed `facts.example.json`, `contacts.example.json` and `voice.example.json` are format samples it never reads.
+
+This began as the author's working bot and still leans his way in a few places: the sample messages in `/setup` are in Uzbek and Russian (answer in your own language, or `/skip` them), replies follow the Uzbek and Russian polite-address rule (siz/вы unless you say otherwise for a person), `OWNER_TIMEZONE` in `.env.example` is `Asia/Tashkent`, and lead intake asks what the person wants "automated or built". Set `OWNER_TIMEZONE`, and `LEAD_TOPIC` to describe your own work, in `.env`; the rest are in `src/handlers/setup.ts`, `src/profile/contacts.ts` and `src/handlers/leads.ts`.
 
 ### 2. Enable Business Mode on the bot
 
@@ -272,13 +275,15 @@ All configuration lives in `.env` (see [`.env.example`](.env.example)):
 | `REPLY_COALESCE_MS` | — | Window (ms) in which double-texts are merged into one reply. `0` disables (default `9000`) |
 | `READ_RECEIPTS` | — | Mark incoming messages read when replying; needs the *Mark messages as read* right (default `true`) |
 | `BURST_REPLIES` | — | Let a reply go out as two or three short messages when it reads that way (default `true`) |
+| `TASKS_ENABLED` / `TASK_DAYS` | — | Tasks you hand over with `/task` (default `true`); an unfinished task is closed and reported after this many days (default `7`) |
+| `OWNER_NAME` | — | Your first name, used in the reply strangers get when they write to the bot itself and when your notes are phrased |
 | `PROMISES_ENABLED` / `PROMISE_HOUR` | — | Track what you promise people and remind you (default `true`); the morning list goes out at this local hour (default `9`) |
 | `DIGEST_HOUR` / `DIGEST_ENABLED` | — | Nightly digest to your DM at this local hour (default `21`, enabled) |
 | `LEARN_FROM_REPLIES` | — | Collect your own replies as examples, saved only after you tap Save (default `true`) |
 | `CALENDAR_ICS_URL` | — | Your calendar's *secret address in iCal format* (Google Calendar → Settings → your calendar). Read-only, no OAuth. Treat it like a password |
 | `CALENDAR_SHOW_TITLES` | — | Let the model see event titles, not just busy/free (default `false`) |
 | `WORK_HOURS` / `WORK_DAYS` / `MEETING_MINUTES` | — | When meeting slots may be offered and how long they are (default `10:00-19:00` / `1-5` / `60`). Needs `CALENDAR_ICS_URL` |
-| `LEADS_ENABLED` / `LEAD_TOPIC` | — | Lead intake (default on). `LEAD_TOPIC` describes your work in a line; the default is the author's, so set your own |
+| `LEADS_ENABLED` / `LEAD_TOPIC` | — | Lead intake (default on). `LEAD_TOPIC` describes your work in a line; without it any paid work counts |
 | `FOLLOWUP_ENABLED` / `FOLLOWUP_DAYS` | — | Follow-up nudges in the digest, for chats quiet this many days (default on / `3`) |
 | `DB_PATH` | — | SQLite file for history, drafts, promises, leads and learned examples (default `data/secretary.db`) |
 | `HEARTBEAT_URL` | — | Uptime monitor ping URL, pinged every minute |
@@ -399,7 +404,7 @@ Leave out `--only secretary-bot` if you use the bundled local voice-note server 
 | `npm run verify` | Offline check of the whole reply pipeline: the real handlers against a fake Telegram, model and calendar. No keys, no network, runs in a temp folder |
 | `npx ts-node scripts/dry-run.ts "<msg>"` | Preview a reply without Telegram. See [Model providers](#model-providers) |
 | `npx ts-node scripts/eval.ts [-n 2]` | Replay `evals/cases.json` through the real prompt and model; run after any prompt or model change (spends API calls) |
-| `npx ts-node scripts/eval-judges.ts [-n 2]` | Real-model accuracy of the urgency and promise judgements against labelled cases in `evals/judges.json` (spends API calls) |
+| `npx ts-node scripts/eval-judges.ts [-n 2]` | Real-model accuracy of the urgency, promise and task judgements against labelled cases in `evals/judges.json` (spends API calls) |
 | `npx ts-node scripts/import-export.ts <result.json> [--save]` | Learn your voice from a Telegram Desktop export (preview first; `--save` writes `voice.json` and per-person examples) |
 | `npx ts-node scripts/transcribe-test.ts <audio>` | Check voice transcription against a local file |
 
@@ -413,6 +418,7 @@ src/
 │   ├── business.ts       # the core: buffering, pacing, prompt, bursts, delivery, takeover
 │   ├── approval.ts       # fixed checks + risk/urgency verdict, drafts with buttons, reminders
 │   ├── promises.ts       # promise tracker: extract, remind, close
+│   ├── tasks.ts          # tasks handed over with /task: carry the goal, judge, report
 │   ├── panel.ts          # Manage Bot panel: reply mode per chat, "Catch me up"
 │   ├── direct.ts         # routes owner DMs; canned reply for everyone else
 │   ├── admin.ts          # owner commands in plain words and /slash
@@ -450,7 +456,7 @@ src/
 scripts/
 ├── verify.ts             # npm run verify — the offline pipeline check
 ├── eval.ts               # real-model replies against evals/cases.json
-├── eval-judges.ts        # real-model urgency and promise judgements against evals/judges.json
+├── eval-judges.ts        # real-model urgency, promise and task judgements against evals/judges.json
 ├── import-export.ts      # learn your voice from a Telegram export
 ├── dry-run.ts            # preview replies / compare models without Telegram
 ├── transcribe-test.ts    # check voice transcription against a local file

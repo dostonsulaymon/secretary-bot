@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Bursts**: a reply can go out as two or three short messages with typing in between (`[[NEXT]]`, `BURST_REPLIES`).
 - **Promise tracker**: promises made from the owner's account (by the bot or by hand) are recorded, pinged 30 minutes before they're due, listed each morning, shown to the model, and closed when kept (`/promises`, `PROMISES_ENABLED`, `PROMISE_HOUR`).
 - **Urgent wake-up**: a real emergency is held, rings the owner through quiet hours and comes back after 10 minutes.
+- **Tasks**: `/task @user find out his budget and deadline` — the goal rides along in that chat until it is met, each new message is judged against it, and the result is DM'd to the owner (`/tasks`, `TASKS_ENABLED`, `TASK_DAYS`). The idea comes from agents that hold an ongoing responsibility between conversations.
 - **Catch me up**: `/brief @user` or the Manage Bot panel button gives a handover of a chat the bot has been answering.
 - **Voice import**: learn voice and per-person examples from a Telegram Desktop JSON export, sent to the bot or via `scripts/import-export.ts`, with a preview before saving.
 - `npm run verify` — the offline pipeline check (fake Telegram, model and calendar) now lives in the repo as `scripts/verify.ts`.
@@ -20,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - In quiet hours every DM to the owner is silent except an urgent draft; urgency is judged before the night gap and for replies held by a fixed rule.
 - Each bubble of a burst counts toward the per-chat cap; the Send button no longer blocks other updates while a burst is typed.
 - Chats set to `off`: edited messages are ignored and a reply already waiting is dropped.
+- A fresh clone no longer answers as the author: `facts.example.json` and `contacts.example.json` are format samples the bot never reads (it starts with empty notes), the name comes from the optional `OWNER_NAME` (the reply to people who write to the bot itself, how added facts are phrased), `LEAD_TOPIC` has no default (unset, any paid work counts), and the `/setup` questions, the weekly "what strangers asked" prompt and the `SYSTEM_PROMPT` sample no longer describe him.
 
 ### Security
 - Voice import: general examples keep only the owner's own short lines; a file belonging to another account is refused; stored text is single-line; the preview shows every line that will be saved.
@@ -28,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Catch-me-up summaries mark contact claims as claims and never advise paying or opening links on a contact's word.
 
 ### Fixed (found by review before release)
+- A night emergency in a chat the owner had written in within the last two hours was never judged; one that the model answered with nothing, or that hit a model error, produced no alert.
+- A short Telegram outage used up the sound budget before any alert arrived; a failed Send left a pending draft with no buttons.
+- Promises were dropped when the model quoted the owner with a different apostrophe (oʻ / o'); "call at 5" and "call at 6" counted as one promise.
 - An emergency from a drafts-only contact, a late message or a capped chat did not ring; a follow-up message dropped the urgent flag.
 - A burst that failed part-way told nobody; history could be out of order when the owner wrote mid-burst.
 - Duplicate promises, promises from night acknowledgements and slot offers, "Tomorrow" overwriting the promised date, two-word promises ("ertaga yuboraman") never checked.
