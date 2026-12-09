@@ -80,15 +80,21 @@ function parseDue(due: unknown, now: number): { at: number | null; hasTime: bool
     return { at: null, hasTime: false };
   }
   const at = zoned(Number(m[1]), Number(m[2]), Number(m[3]), hasTime ? Number(m[4]) * 60 + Number(m[5]) : 0);
+  // "31 February" rolls over into March: a date that doesn't survive the round trip is a misread.
+  const back = localParts(at);
+  if (back.mo !== Number(m[2]) || back.d !== Number(m[3])) return { at: null, hasTime: false };
   // A date far in the past or years ahead is a misread, not a plan.
   if (!Number.isFinite(at) || at < now - 2 * DAY_MS || at > now + 366 * DAY_MS) return { at: null, hasTime: false };
   return { at, hasTime };
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+// Uzbek apostrophes come in many forms (oʻ, o', oʼ, o’): all are dropped, so the owner's
+// typing and the model's quote of it compare equal.
+const norm = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[ʻʼ’‘`´']/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 const FILLER = new Set(["the", "a", "an", "to", "and", "of", "for", "on", "in", "at", "by", "with", "him", "her", "them", "their", "his", "about", "back", "it", "this", "that"]);
-const words = (s: string) => new Set(norm(s).split(" ").filter((w) => w.length > 1 && !FILLER.has(w)));
+// Numbers always count: "call at 5" and "call at 6" are different promises.
+const words = (s: string) => new Set(norm(s).split(" ").filter((w) => (w.length > 1 || /\d/.test(w)) && !FILLER.has(w)));
 
 /** "send the price list" and "send price list tomorrow" are one promise. */
 function samePromise(a: string, b: string): boolean {
@@ -138,7 +144,8 @@ export async function extractPromises(
     // A promise exists only if the owner's side actually said it: the model must point at
     // his words. Without this, a contact's message could plant a "promise" on its own.
     const quote = typeof item.quote === "string" ? norm(item.quote) : "";
-    if (!quote || !said.includes(quote)) continue;
+    // Whole words only: a one-letter "quote" is inside every sentence.
+    if (quote.length < 2 || !` ${said} `.includes(` ${quote} `)) continue;
     known.push(what);
     const due = parseDue(item.due, now);
     fresh.push({ what, dueAt: due.at, hasTime: due.hasTime });
@@ -191,12 +198,15 @@ export function notePromisesSoon(key: string, chatId: number, theirText: string,
   const entry = ownerBuffer.get(key);
   if (entry) clearTimeout(entry.timer);
   const said = [...(entry?.said ?? []), ownerText].slice(-10);
+  const them = [entry?.them, theirText].filter((t, i, all) => t && all.indexOf(t) === i).join("\n").slice(-1500);
+  // Held in memory only: a restart within the minute loses this one check, which is
+  // accepted — the next thing he sends in that chat is checked as usual.
   const timer = setTimeout(() => {
     ownerBuffer.delete(key);
-    void notePromises(key, chatId, entry?.them || theirText, said.join("\n"));
+    void notePromises(key, chatId, them, said.join("\n"));
   }, OWNER_DEBOUNCE_MS);
   timer.unref();
-  ownerBuffer.set(key, { chatId, them: entry?.them || theirText, said, timer });
+  ownerBuffer.set(key, { chatId, them, said, timer });
 }
 
 const dayFmt = new Intl.DateTimeFormat("en-GB", { timeZone: OWNER_TIMEZONE, weekday: "short", day: "numeric", month: "short" });
@@ -291,14 +301,17 @@ export async function promiseWatchdog(api: Api): Promise<void> {
     })
     .slice(0, 8);
   const closed = autoClosed();
-  if (!due.length && !closed.length) return void kvSet("promises_morning", today);
+  // Nothing yet: look again on the next tick, so a promise made later for today still
+  // gets its reminder today.
+  if (!due.length && !closed.length) return;
   const closedNote = closed.length ? `Closed since the last list because the chat showed it was done — tell me if one is wrong:\n${closed.map((c) => `✓ ${c}`).join("\n")}` : "";
   const m = due.length ? listMessage("📌 On your plate today:", due) : undefined;
   try {
     await api.sendMessage(OWNER_USER_ID, [m?.text, closedNote].filter(Boolean).join("\n\n").slice(0, 4000), m ? { reply_markup: m.kb } : {});
     // Marked only once the list is out: a failed send is tried again on the next tick.
     kvSet("promises_morning", today);
-    kvSet("promises_autoclosed", "[]");
+    // Only what this message reported: a closure recorded while it was being sent stays.
+    kvSet("promises_autoclosed", JSON.stringify(autoClosed().slice(closed.length)));
     for (const p of due) bumpListed.run(p.id);
   } catch (err) {
     console.error("Promise list failed:", (err as Error).message);

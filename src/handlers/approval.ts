@@ -317,13 +317,35 @@ const RING_PER_CHAT_MS = 6 * 3_600_000;
 const RING_TOTAL = 4;
 const RING_TOTAL_MS = 8 * 3_600_000;
 
-function mayRing(chatKey: string): boolean {
-  const now = Date.now();
-  const rings = (JSON.parse(kvGet("urgent_rings") ?? "[]") as Array<{ k: string; at: number }>).filter((r) => now - r.at < RING_TOTAL_MS);
-  const here = rings.filter((r) => r.k === chatKey && now - r.at < RING_PER_CHAT_MS).length;
-  if (rings.length >= RING_TOTAL || here >= RING_PER_CHAT) return false;
-  kvSet("urgent_rings", JSON.stringify([...rings, { k: chatKey, at: now }]));
-  return true;
+const recentRings = () => (JSON.parse(kvGet("urgent_rings") ?? "[]") as Array<{ k: string; at: number }>).filter((r) => Date.now() - r.at < RING_TOTAL_MS);
+
+function canRing(chatKey: string): boolean {
+  const rings = recentRings();
+  const here = rings.filter((r) => r.k === chatKey && Date.now() - r.at < RING_PER_CHAT_MS).length;
+  return rings.length < RING_TOTAL && here < RING_PER_CHAT;
+}
+
+/** Counted only once the DM actually went out: a failed send must not use up the budget. */
+function noteRing(chatKey: string): void {
+  kvSet("urgent_rings", JSON.stringify([...recentRings(), { k: chatKey, at: Date.now() }]));
+}
+
+/**
+ * An emergency with no draft to attach it to: the owner is already in that chat (stand-down),
+ * or the model produced nothing to hold. Same sound budget as an urgent draft.
+ */
+export async function alertUrgent(api: Api, chatKey: string, label: string, incoming: string, why = ""): Promise<void> {
+  const ring = !isQuietHours() || canRing(chatKey);
+  try {
+    await api.sendMessage(
+      OWNER_USER_ID,
+      `🚨 URGENT — ${label} needs you now${why ? ` (${why})` : ""}. I have not answered.\n\nThey wrote:\n${clip(incoming, 1500)}`,
+      { disable_notification: !ring },
+    );
+    if (ring && isQuietHours()) noteRing(chatKey);
+  } catch (err) {
+    console.error("Urgent alert failed:", (err as Error).message);
+  }
 }
 
 /** DM a draft to the owner; one retry, since a lost DM means a contact silently waits. */
@@ -333,10 +355,12 @@ async function showDraft(
   header: string,
 ): Promise<boolean> {
   // Urgent drafts ring even at night: that is the one thing worth waking him for.
-  const silent = isQuietHours() && !(row.urgent && mayRing(row.chat_key));
+  const ring = isQuietHours() && !!row.urgent && canRing(row.chat_key);
+  const silent = isQuietHours() && !ring;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await api.sendMessage(OWNER_USER_ID, draftText(row, header), { reply_markup: keyboard(row.id), disable_notification: silent });
+      if (ring) noteRing(row.chat_key);
       setNotified.run(row.id);
       return true;
     } catch (err) {
@@ -350,8 +374,11 @@ async function showDraft(
 export async function requestApproval(api: Api, d: DraftInput): Promise<void> {
   // A newer draft for the same chat supersedes the old one (its text is already
   // carried into the new draft's input by the pipeline).
-  // Urgency sticks: the emergency is still unanswered when a follow-up replaces its draft.
-  const urgent = d.urgent || Boolean(pendingUrgent.get(d.chatKey));
+  // Urgency sticks while the emergency is fresh: it is still unanswered when a follow-up
+  // replaces its draft. After two hours a new message is judged on its own again.
+  if (d.urgent) kvSet(`urgent_since:${d.chatKey}`, String(Date.now()));
+  const fresh = Date.now() - Number(kvGet(`urgent_since:${d.chatKey}`) ?? 0) < 2 * 3_600_000;
+  const urgent = d.urgent || (fresh && Boolean(pendingUrgent.get(d.chatKey)));
   supersede.run(d.chatKey);
   const id = randomBytes(6).toString("hex");
   insertDraft.run(id, d.chatKey, d.label, d.incoming, d.reply, d.reason, d.startedAt, Date.now(), JSON.stringify(d.delivery), urgent ? 1 : 0);
@@ -424,6 +451,8 @@ async function send(row: DraftRow, text: string): Promise<string> {
   setDraftStatus.run("sent", row.id);
   const result = await wiring.deliver(JSON.parse(row.delivery), text);
   if (result.startsWith("⚠️")) setDraftStatus.run("pending", row.id);
+  // Telegram's 24h window closed: nothing went out, and nothing can.
+  if (result.startsWith("⌛")) setDraftStatus.run("expired", row.id);
   return result;
 }
 
@@ -437,7 +466,8 @@ async function rewriteAndShow(ctx: Context, row: DraftRow, instruction: string, 
     return;
   }
   setReply.run(next, row.id);
-  await showDraft(ctx.api, { ...row, reply: next }, `🔁 Rewritten (${label}) for ${row.label}:`);
+  // He is in the chat with me right now: no need to ring him about his own tap.
+  await showDraft(ctx.api, { ...row, reply: next, urgent: false }, `🔁 Rewritten (${label}) for ${row.label}:`);
 }
 
 // Telegram messages cap at 4096 chars; an over-long draft DM would fail and lose the reply.
@@ -505,8 +535,15 @@ export function registerApprovalHandlers(bot: Bot): void {
     // Detached: a burst types between its messages, and an update handler that waits on it
     // would hold up every other chat (and the owner's own message in this one).
     void send(draft, draft.reply)
-      .then((result) => closeMessage(ctx, result))
-      .catch((err) => console.error(`Sending draft ${draft.id} failed:`, err));
+      .then(async (result) => {
+        await closeMessage(ctx, result);
+        // Editing the message took its buttons away; a draft that is pending again needs them.
+        if (result.startsWith("⚠️")) await showDraft(ctx.api, { ...draft, urgent: false }, `⚠️ Not sent to ${draft.label} — try again:`);
+      })
+      .catch(async (err) => {
+        console.error(`Sending draft ${draft.id} failed:`, err);
+        await closeMessage(ctx, `⚠️ Something broke while sending (${(err as Error).message.slice(0, 80)}). Check the chat before trying again.`);
+      });
   });
 }
 
@@ -543,6 +580,6 @@ export async function consumeOwnerEdit(ctx: Context, text: string): Promise<bool
     return true;
   }
   setReply.run(text, draft.id);
-  await showDraft(ctx.api, { ...draft, reply: text }, `👀 Your version for ${draft.label} — tap Send to deliver it:`);
+  await showDraft(ctx.api, { ...draft, reply: text, urgent: false }, `👀 Your version for ${draft.label} — tap Send to deliver it:`);
   return true;
 }

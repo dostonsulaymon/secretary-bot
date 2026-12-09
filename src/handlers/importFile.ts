@@ -70,7 +70,14 @@ export async function consumeExportFile(ctx: Context): Promise<boolean> {
   }
 
   const kb = new InlineKeyboard().text("✅ Save", "ix:save").text("❌ Cancel", "ix:cancel");
-  const parts = formatPreview(planImport(parsed, currentState()));
+  let parts: string[];
+  try {
+    parts = formatPreview(planImport(parsed, currentState()));
+  } catch (err) {
+    // A voice.json or contacts.json that won't parse: say so instead of going quiet.
+    await ctx.reply(`⚠️ Couldn't prepare the import: ${(err as Error).message.slice(0, 200)}`);
+    return true;
+  }
   const last = parts.pop() ?? "";
   for (const part of parts) await ctx.reply(part);
   const sent = await ctx.reply(last, { reply_markup: kb });
@@ -100,7 +107,13 @@ export function registerImportHandlers(bot: Bot): void {
       return;
     }
 
-    const plan = saveImport(held.parsed);
+    let plan: ReturnType<typeof saveImport>;
+    try {
+      plan = saveImport(held.parsed);
+    } catch (err) {
+      await ctx.reply(`⚠️ Couldn't save the import: ${(err as Error).message.slice(0, 200)}`);
+      return;
+    }
     const examples = plan.contacts.reduce((n, c) => n + c.examples.length, 0);
     console.log(`[import] saved ${plan.voice.length} voice examples, ${examples} examples for ${plan.contacts.length} contacts`);
     await ctx.reply(formatSaved(plan));

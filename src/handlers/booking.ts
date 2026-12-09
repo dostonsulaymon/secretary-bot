@@ -174,7 +174,8 @@ export function registerBookingHandlers(bot: Bot): void {
       const line = (
         await generateReply(composeSystemPrompt(chatId, chatInfo(chatId)?.username, { key }), getHistory(key), CONFIRM_INSTRUCTION(label))
       )
-        .replace(/\[\[[A-Z]+[^\]]*\]\]/g, "")
+        .replace(/\[\[[^\]]*\]\]/g, " ")
+        .replace(/\s+/g, " ")
         .trim();
       const text = `${line}\n${timeLine(label, b.t)}`.trim();
       await ctx.api.sendMessage(chatId, text, { business_connection_id: b.bizConnId });

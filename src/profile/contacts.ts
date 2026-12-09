@@ -3,7 +3,7 @@ import { join } from "path";
 
 /**
  * Per-contact awareness: who the bot is talking to, and how to behave with them.
- * Loaded at startup from contacts.json (falls back to contacts.example.json),
+ * Loaded at startup from contacts.json (empty when the file is absent),
  * then held in memory as the source of truth. Mutations persist back to
  * contacts.json so the owner can edit contacts by DMing the bot — no restart.
  */
@@ -125,7 +125,10 @@ export function getContactContext(chatId: number, username?: string): string {
 }
 
 export function isSavedContact(chatId: number, username?: string): boolean {
-  return Boolean(findContact(chatId, username));
+  // An entry that only holds a reply mode (set from the Manage Bot panel) says nothing
+  // about who the person is.
+  const c = findContact(chatId, username);
+  return Boolean(c && (c.name || c.relationship || c.notes || c.tone || c.examples?.length));
 }
 
 export function getContactMode(chatId: number, username?: string): ContactMode {

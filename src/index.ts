@@ -9,6 +9,7 @@ import { registerPanelHandlers } from "./handlers/panel";
 import { registerBookingHandlers, bookingWatchdog } from "./handlers/booking";
 import { registerLeadHandlers } from "./handlers/leads";
 import { promiseWatchdog, registerPromiseHandlers } from "./handlers/promises";
+import { registerTaskHandlers, taskWatchdog } from "./handlers/tasks";
 import { registerImportHandlers } from "./handlers/importFile";
 import { kvSet } from "./store/db";
 import { isQuietHours } from "./profile/schedule";
@@ -44,6 +45,7 @@ registerPanelHandlers(bot); // reply-mode buttons from the in-chat Manage Bot ba
 registerBookingHandlers(bot); // meeting-slot buttons (contact) and Confirm / Decline (owner)
 registerLeadHandlers(bot); // "Not a lead" on lead DMs
 registerPromiseHandlers(bot); // Done / Tomorrow / Drop on promise reminders
+registerTaskHandlers(bot); // Cancel / Not done yet on tasks
 registerImportHandlers(bot); // Save / Cancel on a Telegram-export preview
 
 // Nightly "what did my secretary do today?" report to the owner.
@@ -100,6 +102,7 @@ async function main(): Promise<void> {
       .then(() => inboxWatchdog(bot.api))
       .then(() => bookingWatchdog(bot.api))
       .then(() => promiseWatchdog(bot.api))
+      .then(() => taskWatchdog(bot.api))
       .catch((err) => console.error("Watchdog failed:", err));
   }, 60_000).unref?.();
 

@@ -90,6 +90,20 @@ db.exec(`
     closed_at  INTEGER
   );
   CREATE INDEX IF NOT EXISTS promises_status ON promises (status, chat_key);
+
+  -- Tasks the owner hands over for one chat ("find out his budget"). Never deleted.
+  CREATE TABLE IF NOT EXISTS tasks (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_key   TEXT    NOT NULL,
+    chat_id    INTEGER NOT NULL,
+    goal       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    status     TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'cancelled', 'expired')),
+    result     TEXT,
+    closed_at  INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS tasks_status ON tasks (status, chat_key);
 `);
 
 // Columns added after the first release: ALTER is a no-op error once they exist.

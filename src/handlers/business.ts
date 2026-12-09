@@ -8,13 +8,14 @@ import { isNewChat, markChatKnown } from "../store/knownChats";
 import { logActivity } from "../store/activity";
 import { memoryContext, maybeSummarize } from "../profile/memory";
 import { calendarContext } from "../profile/calendar";
-import { APPROVAL_MODE, checkRisk, checkUrgent, requestApproval, configureApproval, remindPendingDrafts, pendingDrafts } from "./approval";
+import { alertUrgent, APPROVAL_MODE, checkRisk, checkUrgent, requestApproval, configureApproval, remindPendingDrafts, pendingDrafts } from "./approval";
 import { recordOwnerReply } from "./learn";
 import { chatInfo, chatLabel, kvGet, kvPrefix, kvSet, rememberChat } from "../store/db";
 import { InlineKeyboard } from "grammy";
 import { noteSource, resourcesContext } from "../profile/resources";
 import { leadContext, maybeUpdateLead } from "./leads";
 import { notePromises, notePromisesSoon, promiseContext } from "./promises";
+import { checkTasks, taskContext } from "./tasks";
 import { reportChecklistTicks } from "./checklist";
 import { extractSlots, refreshSlots, slotKeyboard, slotsDirective, slotsSummary } from "./booking";
 import { sessionKey, getHistory, addExchange, addMessage } from "../store/sessions";
@@ -133,7 +134,7 @@ export async function consumeOwnerAnswer(ctx: Context, text: string): Promise<bo
         rec.incoming,
       )
     )
-      .replace(/\[\[[A-Z]+[^\]]*\]\]/g, "")
+      .replace(/\[\[\s*(?!NEXT\s*\]\])[A-Za-z]+[^\]]*\]\]/gi, "")
       .trim();
   } catch (err) {
     await ctx.reply(`⚠️ Couldn't write the reply: ${(err as Error).message}`);
@@ -188,6 +189,7 @@ export function composeSystemPrompt(
     opts?.key ? memoryContext(opts.key) : "",
     opts?.key ? leadContext(opts.key) : "",
     opts?.key ? promiseContext(opts.key) : "",
+    opts?.key ? taskContext(opts.key) : "",
     slotsDirective(),
     quietHoursContext(),
     busyContext(),
@@ -630,13 +632,23 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
   const media = [...job.media];
   const messageIds = [...job.messageIds];
   const startedAt = Date.now();
+  let emergency: { urgent: boolean; reason: string } | undefined;
+  // Set once the owner has been told (a held draft, or a plain alert).
+  let alerted = false;
 
   try {
     const conn = getConnection(bizConnId);
 
+    // At night an emergency can't wait for the silent gap, and it matters most in the chats
+    // he was just writing in himself: urgency is judged first, on the message alone.
+    if (isQuietHours() && getContactMode(chatId, username) !== "off") emergency = await checkUrgent(text, getHistory(key));
+
     // A human may have taken over while the buffer was filling.
     if (isTakenOver(key)) {
       console.log(`Owner took over chat ${chatId}; dropping queued reply.`);
+      // He was here earlier tonight and has gone to sleep since: no draft, but he must know.
+      if (emergency?.urgent) await alertUrgent(api, key, chatLabel(chatId), text, emergency.reason);
+      alerted = true;
       return;
     }
     if (conn && !conn.canReply) {
@@ -656,15 +668,26 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
     // When the reply is certain to become a draft, skip the gap: the owner's approval is
     // the human delay, and making him wait up to 2 minutes for the draft helps nobody.
     const draftOnly = APPROVAL_MODE === "all" || getContactMode(chatId, username) === "draft" || !!job.holdReason;
-    // At night the gap below is minutes long, and an emergency can't wait for it: urgency
-    // is judged first, on the message alone. An urgent one skips the gap and is held.
-    let emergency: { urgent: boolean; reason: string } | undefined;
-    if (isQuietHours()) emergency = await checkUrgent(text, history);
+    // What they just wrote may finish a task the owner handed over ("tell me when he sends
+    // the invoice") whether or not a reply goes out.
+    void checkTasks(api, key, chatId, text);
+    // An urgent message skips the gap and is held.
     if (NATURAL_TYPING && !draftOnly && !emergency?.urgent) {
       // At night a person answers late if at all; an instant 3 a.m. reply is a tell.
       const base = isQuietHours() ? randRange(NIGHT_GAP_MS) : decideGapMs(key);
-      const gap = Math.max(0, base - REPLY_COALESCE_MS);
-      if (gap > 0) await sleep(gap);
+      const until = Date.now() + Math.max(0, base - REPLY_COALESCE_MS);
+      // The night gap is minutes long: a follow-up that lands inside it is judged as it
+      // arrives, not when the gap ends.
+      let judged = 0;
+      while (Date.now() < until) {
+        await sleep(Math.min(5_000, until - Date.now()));
+        const more = pendingReplies.get(key)?.texts ?? [];
+        if (isQuietHours() && more.length > judged) {
+          judged = more.length;
+          emergency = await checkUrgent([text, ...more].join("\n"), history);
+          if (emergency.urgent) break;
+        }
+      }
     }
 
     // Re-check after the silent gap: the owner may have answered during it,
@@ -685,6 +708,8 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
       media.push(...extra.media.flat());
       messageIds.push(...extra.messageIds);
       job.holdReason ??= extra.holdReason;
+      // The verdict so far covered only part of this text.
+      if (isQuietHours() && !emergency?.urgent) emergency = await checkUrgent(text, history);
     }
     text = takeEditNotes(key) + text;
     let mediaBytes = 0;
@@ -748,6 +773,9 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
         return; // stays on the waiting list; the watchdog brings it to the owner
       }
     }
+    // An emergency is never "nothing to answer": it stays unread and waiting (the alert
+    // goes out below).
+    if (reply.includes(NO_REPLY_TOKEN) && emergency?.urgent) return;
     if (reply.includes(NO_REPLY_TOKEN)) {
       if (READ_RECEIPTS && messageIds.length) await markRead(api, bizConnId, chatId, messageIds);
       setWaiting(key, []);
@@ -806,6 +834,7 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
         delivery: target,
         urgent: verdict.urgent,
       });
+      alerted = true;
       logActivity("held", chatId, reply, username);
       if (asked.question) await askOwner(api, target, asked.question, text);
       return;
@@ -831,6 +860,13 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
   } catch (err) {
     // Detached task: nothing above us catches, so swallow-and-log to protect the process.
     console.error(`Unhandled error in reply pipeline for chat ${chatId}:`, err);
+  } finally {
+    // Whatever stopped this pipeline (a model error, an empty reply, deleted messages),
+    // an emergency that was recognised must still reach him — unless he has answered
+    // there himself since.
+    if (emergency?.urgent && !alerted && lastTakeover(key) < startedAt) {
+      await alertUrgent(api, key, chatLabel(chatId), text, emergency.reason).catch(() => undefined);
+    }
   }
 }
 
@@ -862,7 +898,10 @@ async function deliver(api: Api, d: Delivery, reply: string): Promise<string> {
   // Claim the unanswered texts before the network call: if the owner writes while the
   // send is in flight, the takeover branch must not store the same incoming text again.
   // One message, or a short burst of them with typing in between.
-  const parts = burstParts(reply);
+  // A control token must never reach a person, even in a draft the owner approved as it was.
+  const parts = burstParts(reply)
+    .map((p) => p.replace(/\[\[[^\]]*\]\]/g, " ").replace(/[ \t]{2,}/g, " ").trim())
+    .filter(Boolean);
   if (!parts.length) return "⚠️ Nothing to send — the reply was empty.";
   const claimed = takeWaiting(key);
   const sent: string[] = [];
@@ -917,6 +956,8 @@ async function deliver(api: Api, d: Delivery, reply: string): Promise<string> {
   // Not tracked as promises: a holding line already asked the owner, a night acknowledgement
   // is told to promise nothing, and a slot offer is followed up by the booking flow.
   if (!d.asked && !d.quiet && !slots.length) void notePromises(key, chatId, text, reply);
+  // Our own reply can be what finishes a task ("tell him the meeting moved").
+  void checkTasks(api, key, chatId);
   void maybeSummarize(key);
   void maybeUpdateLead(api, key, chatId);
   lastReplyAt.set(key, Date.now()); // for conversation-momentum pacing
@@ -988,7 +1029,9 @@ function enqueueMessage(bot: Bot, job: IncomingMessage): void {
 
 export function registerBusinessHandlers(bot: Bot): void {
   configureApproval({
-    deliver: (delivery, text) => deliver(bot.api, delivery as Delivery, text),
+    // Approved by the owner, possibly hours after it was written and edited by him: it is
+    // no longer a night acknowledgement, so it is checked for promises like any reply.
+    deliver: (delivery, text) => deliver(bot.api, { ...(delivery as Delivery), quiet: false }, text),
     // Stale once the owner wrote in that chat since the reply started, or a later reply
     // went out there — sending it then would be out of order.
     isStale: (key, startedAt, heldAt) =>
@@ -1002,7 +1045,7 @@ export function registerBusinessHandlers(bot: Bot): void {
         `\n\nREWRITE: you already drafted this reply: """${draft}""". ${instruction} Output only the new message.`;
       const out = (await generateReply(prompt, getHistory(key), incoming))
         .split(NO_REPLY_TOKEN).join("")
-        .replace(/\[\[[A-Z]+[^\]]*\]\]/g, "")
+        .replace(/\[\[\s*(?!NEXT\s*\]\])[A-Za-z]+[^\]]*\]\]/gi, "")
         .trim();
       if (!out) throw new Error("the model returned nothing");
       return out;

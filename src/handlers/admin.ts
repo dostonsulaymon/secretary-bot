@@ -14,6 +14,7 @@ import {
 } from "../profile/contacts";
 import { leadsReport } from "./leads";
 import { promisesReport } from "./promises";
+import { checkTasks, createTask, tasksReport } from "./tasks";
 import { APPROVAL_MODE } from "./approval";
 import { tokensToday } from "../ai/anthropic";
 import { db, kvGet } from "../store/db";
@@ -81,6 +82,8 @@ const pending = {
   delete: (id: number) => void pendingMap.delete(id),
 };
 
+const OWNER_NAME = process.env.OWNER_NAME?.trim() || "The owner";
+
 const PARSER_PROMPT = `You parse the bot owner's instruction for managing their personal secretary bot.
 Return ONLY a JSON object with keys:
 { "domain", "action", "target", "name", "relationship", "gender", "register", "tone", "notes", "mode", "fact", "faqQuestion", "faqAnswer", "match", "title", "items" }
@@ -95,7 +98,7 @@ CONTACT fields (domain "contact"):
 - mode: "auto" (reply on your own), "draft" (show me every reply first / drafts only / ask me first), "off" (don't reply to them / leave them to me / ignore). Null if not mentioned.
 
 KNOWLEDGE fields (domain "knowledge"):
-- fact: a standalone fact about the owner, phrased in third person (e.g. "Doston doesn't work weekends"). Null if not adding a plain fact.
+- fact: a standalone fact about the owner, phrased in third person (e.g. "${OWNER_NAME} doesn't work weekends"). Null if not adding a plain fact.
 - faqQuestion + faqAnswer: when the owner says how to answer a specific question. Null otherwise.
 - match: text to find when deleting a fact/FAQ (e.g. delete "the fact about weekends" -> match "weekend").
 
@@ -109,7 +112,7 @@ Examples:
 "don't reply to @boss at all" -> {"domain":"contact","action":"set","target":"@boss","name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"mode":"off","fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
 "who is @ali" -> {"domain":"contact","action":"get","target":"@ali","name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
 "list my contacts" -> {"domain":"contact","action":"list","target":null,"name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
-"add a fact: I don't work weekends" -> {"domain":"knowledge","action":"add","target":null,"name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":"Doston doesn't work weekends","faqQuestion":null,"faqAnswer":null,"match":null}
+"add a fact: I don't work weekends" -> {"domain":"knowledge","action":"add","target":null,"name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":"${OWNER_NAME} doesn't work weekends","faqQuestion":null,"faqAnswer":null,"match":null}
 "when someone asks for my email, tell them to message me here" -> {"domain":"knowledge","action":"add","target":null,"name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":null,"faqQuestion":"what's your email?","faqAnswer":"Tell them to message you here on Telegram.","match":null}
 "forget the fact about weekends" -> {"domain":"knowledge","action":"delete","target":null,"name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":"weekend"}
 "what do you know about me" -> {"domain":"knowledge","action":"list","target":null,"name":null,"relationship":null,"gender":null,"tone":null,"notes":null,"fact":null,"faqQuestion":null,"faqAnswer":null,"match":null}
@@ -212,6 +215,19 @@ export async function handleOwnerMessage(ctx: Context, ownerId: number, text: st
   }
   if (/^\/leads\b/i.test(text.trim())) {
     await ctx.reply(leadsReport());
+    return;
+  }
+  if (/^\/tasks?\b/i.test(text.trim())) {
+    const m = text.trim().match(/^\/task\s+(@?[A-Za-z0-9_]+)\s+([\s\S]{3,})$/i);
+    if (m) {
+      const made = createTask(m[1]!, m[2]!);
+      await ctx.reply(made.text);
+      // The answer may already be in the chat.
+      if (made.key && made.chatId !== undefined) void checkTasks(ctx.api, made.key, made.chatId);
+    } else {
+      const r = tasksReport();
+      await ctx.reply(r.text, r.kb ? { reply_markup: r.kb } : {});
+    }
     return;
   }
   if (/^\/promises\b/i.test(text.trim())) {
@@ -610,6 +626,7 @@ function helpText(): string {
     "❓ When someone asks what I don't know, I ask you — reply to my message and I draft the answer",
     "📎 Send me a Telegram Desktop export (result.json) — I learn how you text from your real chats (preview first, saved only when you tap Save)",
     "📌 /promises — what you've told people you'll do; I remind you before each is due",
+    "📝 /task @ali find out his budget and deadline — I work on it when he writes and tell you the result · /tasks lists them",
     "📋 /brief @ali — catch up on a chat I've been answering (or Manage Bot → Catch me up)",
     "🚨 A real emergency rings you even in quiet hours",
     "",
