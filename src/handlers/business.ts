@@ -8,7 +8,7 @@ import { isNewChat, markChatKnown } from "../store/knownChats";
 import { logActivity } from "../store/activity";
 import { memoryContext, maybeSummarize } from "../profile/memory";
 import { calendarContext } from "../profile/calendar";
-import { checkRisk, requestApproval, configureApproval, remindPendingDrafts } from "./approval";
+import { APPROVAL_MODE, checkRisk, requestApproval, configureApproval, remindPendingDrafts } from "./approval";
 import { recordOwnerReply } from "./learn";
 import { rememberChat } from "../store/db";
 import { leadContext, maybeUpdateLead } from "./leads";
@@ -397,7 +397,10 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
     //      like someone thumbing out a message rather than a dead chat;
     //   3. the reply lands.
     // The coalescing window already provided some silence, so it counts toward the gap.
-    if (NATURAL_TYPING) {
+    // When the reply is certain to become a draft, skip the gap: the owner's approval is
+    // the human delay, and making him wait up to 2 minutes for the draft helps nobody.
+    const draftOnly = APPROVAL_MODE === "all" || getContactMode(chatId, username) === "draft";
+    if (NATURAL_TYPING && !draftOnly) {
       const gap = Math.max(0, decideGapMs(key) - REPLY_COALESCE_MS);
       if (gap > 0) await sleep(gap);
     }
