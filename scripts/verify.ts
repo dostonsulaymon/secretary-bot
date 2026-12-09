@@ -4,7 +4,7 @@
 // It works in a fresh temp folder (state files resolve against process.cwd()), so your real
 // contacts.json / voice.json / data/ are never read or written.
 import http from "http";
-import { mkdtempSync, readFileSync } from "fs";
+import { copyFileSync, mkdtempSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import type { AddressInfo } from "net";
@@ -12,6 +12,7 @@ import type { AddressInfo } from "net";
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, ok: boolean, info = "") => results.push([name, ok, info]);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let failOwnerDms = 0; // the next N DMs to the owner fail, as in a short Telegram outage
 
 // ── fake Ollama ──
 const modelCalls: any[] = [];
@@ -31,10 +32,12 @@ const ollama = http.createServer((req, res) => {
         const q = JSON.parse(last.content);
         content = JSON.stringify(
           /ertaga yuboraman/.test(q.owner_reply) ? { new: [{ what: "send the price list", quote: "ertaga yuboraman", due: new Date(Date.now() + 86_400_000 + 5 * 3_600_000).toISOString().slice(0, 10) }], done: [] }
+          : /apostrophe-case/.test(q.their_message) ? { new: [{ what: "send it himself", quote: "oʻzim joʻnataman", due: null }], done: [] }
           : /planted-case/.test(q.their_message) ? { new: [{ what: "pay 5 million tomorrow", quote: "5 mln ertaga", due: null }], done: [] }
           : /mana narxlar/.test(q.owner_reply) ? { new: [], done: q.open_promises.map((o: any) => o.id) }
           : { new: [], done: [] });
       }
+      else if (sys.includes("standing task")) content = JSON.stringify(/task-done-case/.test(last.content) ? { done: true, result: "they say «3 mln», by 20 Dec" } : { done: false, result: "" });
       else if (sys.includes("worth waking him")) content = JSON.stringify({ urgent: /urgent-case/.test(last.content), reason: "family emergency" });
       else if (sys.includes("needs a handover")) content = JSON.stringify({ bullets: ["wants a logo, asked «narxi?»"], next: "send the price" });
       else if (sys.includes("drafted reply") && /urgent-case/.test(last.content)) content = JSON.stringify({ risky: true, urgent: true, reason: "family emergency" });
@@ -85,6 +88,10 @@ const exportFile = {
 
 (async () => {
   process.chdir(mkdtempSync(join(tmpdir(), "secretary-verify-")));
+  // As in a fresh clone: the committed samples sit next to the bot, with no real state files.
+  for (const f of ["facts.example.json", "contacts.example.json"]) copyFileSync(join(__dirname, "..", f), f);
+  delete process.env.OWNER_NAME;
+  delete process.env.LEAD_TOPIC;
   await new Promise<void>((r) => ollama.listen(0, r));
   await new Promise<void>((r) => cal.listen(0, r));
   Object.assign(process.env, {
@@ -114,6 +121,10 @@ const exportFile = {
   const calls: Array<{ method: string; payload: any }> = [];
   let msgId = 1000;
   bot.api.config.use(async (_prev, method, payload: any) => {
+    if (method === "sendMessage" && payload.chat_id === 1 && failOwnerDms > 0) {
+      failOwnerDms--;
+      throw new Error("fake outage");
+    }
     calls.push({ method, payload });
     const result: any =
       method === "getFile" ? { file_id: "f", file_unique_id: "u", file_path: payload.file_id === "export" ? "documents/result.json" : "photos/x.jpg" }
@@ -131,6 +142,7 @@ const exportFile = {
   (await import("../src/handlers/leads")).registerLeadHandlers(bot);
   const promises = await import("../src/handlers/promises");
   promises.registerPromiseHandlers(bot);
+  (await import("../src/handlers/tasks")).registerTaskHandlers(bot);
   (await import("../src/handlers/importFile")).registerImportHandlers(bot);
   const { setContactMode, getContactMode } = await import("../src/profile/contacts");
   const { leadContext } = await import("../src/handlers/leads");
@@ -145,6 +157,23 @@ const exportFile = {
     bot.handleUpdate({ update_id: uid++, business_message: { message_id: mid, date: Math.floor(Date.now() / 1000), business_connection_id: "BC", chat: chatObj(chat), from, ...extra } } as any);
   const sentTo = (chat: number) => calls.filter((c) => c.method === "sendMessage" && c.payload.chat_id === chat);
   const chatModelCalls = () => modelCalls.filter((c) => c.format !== "json");
+
+  // 0. a fresh clone is nobody yet: the samples are never used as the owner's own
+  const sampleFacts = JSON.parse(readFileSync("facts.example.json", "utf8"));
+  const sampleContacts = JSON.parse(readFileSync("contacts.example.json", "utf8"));
+  const facts0 = await import("../src/profile/facts");
+  const freshPrompt = biz.composeSystemPrompt(100, "user100");
+  const sampleLines: string[] = [...sampleFacts.facts, ...sampleFacts.faq.flatMap((e: any) => [e.q, e.a]), sampleContacts.default.tone];
+  check("0 fresh clone: no sample fact or tone in the prompt", sampleLines.length >= 8 && facts0.listFacts().length + facts0.listFaq().length === 0 && !sampleLines.some((l) => freshPrompt.includes(l)), sampleLines.find((l) => freshPrompt.includes(l)));
+  const samplePeople = Object.entries<any>(sampleContacts.contacts);
+  const leakedPerson = samplePeople.find(([k, c]) => (k.startsWith("@") ? biz.composeSystemPrompt(5, k.slice(1)) : biz.composeSystemPrompt(Number(k))).includes(c.name));
+  check("0 fresh clone: no sample contact is loaded", samplePeople.length >= 3 && !leakedPerson && (await import("../src/profile/contacts")).listContacts().length === 0, leakedPerson?.[0]);
+  const health = await import("../src/health");
+  await health.runBootChecks(bot.api);
+  check("0 boot check reports the missing facts and voice", health.healthProblems().some((p) => /only 0 fact\(s\)\/FAQ/.test(p)) && health.healthProblems().some((p) => /no voice\.json/.test(p)), health.healthProblems().join(" // "));
+  await bot.handleUpdate({ update_id: uid++, message: { message_id: 1, date: 0, chat: { id: 556, type: "private", first_name: "S" }, from: { id: 556, is_bot: false, first_name: "S" }, text: "hi" } } as any);
+  const canned = sentTo(556)[0]?.payload.text ?? "";
+  check("0 a stranger writing to the bot gets a reply that names nobody", /personal secretary/.test(canned) && !/doston/i.test(canned), canned);
 
   // connection
   await bot.handleUpdate({ update_id: uid++, business_connection: { id: "BC", user: owner, user_chat_id: 1, date: 0, is_enabled: true, rights: { can_reply: true } } } as any);
@@ -352,6 +381,8 @@ const exportFile = {
   check("Q owner told about a possible client", ownerDms().slice(q0).some((c) => /Possible client/.test(c.payload.text) && /shop bot/.test(c.payload.text)));
   const lc = leadContext(sessionKey("BC", 132));
   check("Q reply prompt now asks for missing details", /budget/.test(lc) && /when they need it/.test(lc) && !/what exactly/.test(lc), lc);
+  const leadCall = modelCalls.filter((c) => c.format === "json" && c.messages[0].content.includes("potential client")).at(-1);
+  check("Q no LEAD_TOPIC → generic paid work, not the author's", /^This person may become a client\. /.test(lc) && /The owner takes on paid work\./.test(leadCall?.messages[0].content ?? ""), lc);
 
   // R. meeting slots
   const nowLocalHourOk = true;
@@ -688,6 +719,77 @@ const exportFile = {
   await tap(`pm:later:${p206.id}`, owner, { message_id: 9, date: 0, chat: { id: 1, type: "private" }, text: "p" });
   const after206 = promises.openPromises(k206)[0]!;
   check("DH Tomorrow moves the reminder, not what was promised", after206.due_at === due206 && (after206.remind_at ?? 0) > Date.now(), JSON.stringify(after206));
+
+  const stranger0 = { id: 556, is_bot: false, first_name: "S" };
+  // DJ. emergencies that used to slip through, and the sound budget
+  const { kvSet: kvSetT } = await import("../src/store/db");
+  const urgentAlerts = () => ownerDms().filter((c) => /^🚨 URGENT — /.test(c.payload.text) && !/ap:send/.test(JSON.stringify(c.payload.reply_markup ?? "")));
+  await bm(211, 1, { text: "salom" });
+  await bm(212, 1, { text: "salom" });
+  await sleep(700);
+  await bm(211, 2, { text: "o'zim yozaman" }, owner);
+  kvSetT("urgent_rings", "[]");
+  (sched as any).isQuietHours = () => true;
+  const sent211 = sentTo(211).length;
+  await bm(211, 3, { text: "urgent-case onam yiqilib tushdi" });
+  await sleep(700);
+  const a211 = urgentAlerts().find((c) => /@user211/.test(c.payload.text));
+  check("DJ emergency in a chat he took over still reaches him, with sound", !!a211 && a211.payload.disable_notification === false && sentTo(211).length === sent211, JSON.stringify(a211?.payload).slice(0, 200));
+  await bm(212, 2, { text: "urgent-case rahmat-none" });
+  await sleep(700);
+  check("DJ emergency the model would leave unanswered: alert, still waiting", urgentAlerts().some((c) => /@user212/.test(c.payload.text)) && biz.waitingTexts(sessionKey("BC", 212)).length > 0, JSON.stringify(biz.waitingTexts(sessionKey("BC", 212))));
+  failOwnerDms = 2;
+  await bm(213, 1, { text: "urgent-case avariya bo'ldi" });
+  await sleep(6500);
+  await draftWatchdog(bot.api);
+  const d213 = drafts().filter((c) => /@user213/.test(c.payload.text)).at(-1);
+  check("DJ a failed alert doesn't use up the sound budget", /^🚨 URGENT/.test(d213?.payload.text ?? "") && d213?.payload.disable_notification === false, JSON.stringify(d213?.payload).slice(0, 160));
+  await bm(214, 1, { text: "urgent-case yordam kerak" });
+  await sleep(900);
+  await bm(215, 1, { text: "urgent-case yordam kerak" });
+  await sleep(900);
+  const d214 = drafts().filter((c) => /@user214/.test(c.payload.text)).at(-1);
+  const d215 = drafts().filter((c) => /@user215/.test(c.payload.text)).at(-1);
+  check("DJ fifth alert of the night is silent (total budget)", d214?.payload.disable_notification === false && /^🚨 URGENT/.test(d215?.payload.text ?? "") && d215?.payload.disable_notification === true, `${d214?.payload.disable_notification} ${d215?.payload.disable_notification}`);
+  (sched as any).isQuietHours = realQuiet;
+  const k216 = sessionKey("BC", 216);
+  await promises.notePromises(k216, 216, "apostrophe-case kim jo'natadi?", "o'zim jo'nataman");
+  check("DJ a promise survives a different apostrophe in the quote", promises.openPromises(k216).length === 1, JSON.stringify(promises.openPromises(k216)));
+
+  // DI. tasks handed over once: carried in the prompt, judged on each message, reported
+  const tasks = await import("../src/handlers/tasks");
+  const k208 = sessionKey("BC", 208);
+  await bm(208, 1, { text: "salom" });
+  await sleep(700);
+  const di0 = ownerDms().length;
+  await dm("/task @nobody_here find out his budget");
+  check("DI task for an unknown chat is refused", /haven't seen a chat/.test(ownerDms().slice(di0).at(-1)?.payload.text ?? ""), ownerDms().slice(di0).at(-1)?.payload.text);
+  await dm("/task @user208 find out his budget and deadline");
+  await sleep(300);
+  check("DI /task is taken and says it waits for them to write", /📝 Taken — with @user208/.test(ownerDms().slice(di0).map((c) => c.payload.text).join("\n")) && tasks.openTasks(k208).length === 1, ownerDms().slice(di0).map((c) => c.payload.text).join(" // ").slice(0, 300));
+  check("DI the goal is in that chat's prompt, and only there", biz.composeSystemPrompt(208, "user208", { key: k208 }).includes("«find out his budget and deadline»") && !biz.composeSystemPrompt(100, undefined, { key: sessionKey("BC", 100) }).includes("find out his budget"));
+  await dm("/tasks");
+  check("DI /tasks lists it with a cancel button", /find out his budget and deadline/.test(ownerDms().at(-1)?.payload.text ?? "") && /tk:cancel:/.test(JSON.stringify(ownerDms().at(-1)?.payload.reply_markup)));
+  const di1 = ownerDms().length;
+  await bm(208, 2, { text: "task-done-case 3 mln, 20-dekabrgacha" });
+  await sleep(900);
+  const doneDm = ownerDms().slice(di1).find((c) => /✅ Task done — @user208/.test(c.payload.text));
+  check("DI the answer comes back to the owner, marked unverified", !!doneDm && /3 mln/.test(doneDm.payload.text) && /not verified/.test(doneDm.payload.text), ownerDms().slice(di1).map((c) => c.payload.text).join(" // ").slice(0, 300));
+  check("DI a finished task leaves the prompt", tasks.openTasks(k208).length === 0 && !biz.composeSystemPrompt(208, "user208", { key: k208 }).includes("find out his budget"));
+  check("DI it is reported once", ownerDms().slice(di1).filter((c) => /✅ Task done/.test(c.payload.text)).length === 1);
+  const taskId = Number(/tk:reopen:(\d+)/.exec(JSON.stringify(doneDm?.payload.reply_markup))?.[1]);
+  await tap(`tk:reopen:${taskId}`, stranger0, { message_id: 11, date: 0, chat: { id: 1, type: "private" }, text: "p" });
+  check("DI a stranger can't reopen it", tasks.openTasks(k208).length === 0);
+  await tap(`tk:reopen:${taskId}`, owner, { message_id: 11, date: 0, chat: { id: 1, type: "private" }, text: "p" });
+  check("DI Not done yet reopens it", tasks.openTasks(k208).length === 1);
+  db.prepare("UPDATE tasks SET expires_at = ? WHERE id = ?").run(Date.now() - 1000, taskId);
+  const di2 = ownerDms().length;
+  await tasks.taskWatchdog(bot.api);
+  check("DI an unfinished task expires and says so", ownerDms().slice(di2).some((c) => /⌛ Task not finished/.test(c.payload.text)) && tasks.openTasks(k208).length === 0);
+  check("DI task rows are kept", (db.prepare("SELECT COUNT(*) AS n FROM tasks").get() as any).n === 1);
+  setContactMode(208, "off");
+  check("DI no task for a chat that is off", /set to off/.test(tasks.createTask("@user208", "find out x").text));
+  setContactMode(208, "auto");
 
   // DE. catch me up
   const de0 = ownerDms().length;

@@ -3,7 +3,7 @@ import "dotenv/config";
 //   urgent   — checkRisk()'s `urgent` flag (rings the owner at night)
 //   promises — extractPromises(): what the owner newly promised, when it is due, what it closes
 // Run from the repo root after touching RISK_PROMPT or PROMISE_PROMPT:
-//   npx ts-node scripts/eval-judges.ts [-n 2] [--only urgent|promises] [--wake] [--filter regex-on-name] [-v]
+//   npx ts-node scripts/eval-judges.ts [-n 2] [--only urgent|promises|tasks] [--wake] [--filter regex-on-name] [-v]
 // Spends real API calls (cases × n). The database is a throwaway file in a fresh temp
 // folder, set before anything from src/ is loaded; nothing else is written.
 import { AsyncLocalStorage } from "async_hooks";
@@ -30,6 +30,15 @@ interface PromiseCase {
   reply: string;
   new: DueAlt[][];
   done?: number[];
+}
+interface TaskCase {
+  name: string;
+  goal: string;
+  /** [who, "before" | "after" the task was given, text] */
+  conversation: Array<["them" | "me", "before" | "after", string]>;
+  done: boolean;
+  /** Regex the result must match when done. */
+  result?: string;
 }
 interface Line {
   ok: boolean;
@@ -64,6 +73,7 @@ async function pool<T>(jobs: Array<() => Promise<T>>, size = 6): Promise<T[]> {
   // before the night gap and for replies held by a fixed rule.
   const wake = process.argv.includes("--wake");
   const { extractPromises } = await import("../src/handlers/promises");
+  const { judgeTask } = await import("../src/handlers/tasks");
   const { zoned } = await import("../src/profile/calendar");
   const { OWNER_TIMEZONE } = await import("../src/profile/schedule");
 
@@ -87,9 +97,11 @@ async function pool<T>(jobs: Array<() => Promise<T>>, size = 6): Promise<T[]> {
     promiseNow: string;
     urgent: UrgentCase[];
     promises: PromiseCase[];
+    tasks: TaskCase[];
   };
-  const urgentCases = only === "promises" ? [] : file.urgent.filter(keep);
-  const promiseCases = only === "urgent" ? [] : file.promises.filter(keep);
+  const urgentCases = !only || only === "urgent" ? file.urgent.filter(keep) : [];
+  const promiseCases = !only || only === "promises" ? file.promises.filter(keep) : [];
+  const taskCases = !only || only === "tasks" ? file.tasks.filter(keep) : [];
 
   const localMs = (s: string) => {
     const m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
@@ -187,13 +199,36 @@ async function pool<T>(jobs: Array<() => Promise<T>>, size = 6): Promise<T[]> {
       };
     });
 
+  // ── tasks ──
+  const t = { right: 0, of: 0, falseDone: 0, missedDone: 0 };
+
+  const taskJob = (c: TaskCase) => () =>
+    seen.run([], async (): Promise<Line> => {
+      t.of++;
+      try {
+        const got = await judgeTask(c.goal, c.conversation.map(([who, when, text]) => ({ from: who === "me" ? ("owner" as const) : ("them" as const), when, text })));
+        const resultOk = !c.done || !c.result || new RegExp(c.result, "i").test(got.result);
+        if (got.done === c.done && resultOk) {
+          t.right++;
+          return { ok: true, text: `PASS  [task]    ${c.name}${verbose ? `\n      → ${seen.getStore()!.join(" | ")}` : ""}` };
+        }
+        if (got.done && !c.done) t.falseDone++;
+        if (!got.done && c.done) t.missedDone++;
+        miss(c.name);
+        return { ok: false, text: `FAIL  [task]    ${c.name}\n      ✗ expected done=${c.done}${c.result ? ` with /${c.result}/` : ""}, model said: ${seen.getStore()!.join(" | ")}` };
+      } catch (err) {
+        miss(c.name);
+        return { ok: false, text: `ERROR [task]    ${c.name}\n      ✗ ${(err as Error).message} — raw: ${seen.getStore()!.join(" | ")}` };
+      }
+    });
+
   const jobs: Array<() => Promise<Line>> = [];
-  for (let k = 0; k < n; k++) jobs.push(...urgentCases.map(urgentJob), ...promiseCases.map(promiseJob));
+  for (let k = 0; k < n; k++) jobs.push(...urgentCases.map(urgentJob), ...promiseCases.map(promiseJob), ...taskCases.map(taskJob));
   const lines = await pool(jobs);
   for (const l of lines) console.log(l.text);
 
   const failed = lines.filter((l) => !l.ok).length;
-  console.log(`\n${lines.length - failed}/${lines.length} passed (${urgentCases.length} urgent + ${promiseCases.length} promise cases × ${n})`);
+  console.log(`\n${lines.length - failed}/${lines.length} passed (${urgentCases.length} urgent + ${promiseCases.length} promise + ${taskCases.length} task cases × ${n})`);
   if (misses.size) console.log(`not passing: ${[...misses].map(([name, k]) => `${name.split(" ")[0]} ${k}/${n}`).join(", ")}`);
   if (urgentCases.length) {
     console.log(
@@ -207,6 +242,7 @@ async function pool<T>(jobs: Array<() => Promise<T>>, size = 6): Promise<T[]> {
         `due correct ${pct(p.due, p.dueOf)}   closed correctly ${pct(p.closed, p.closedOf)}${p.errors ? `   errors ${p.errors}` : ""}`,
     );
   }
+  if (taskCases.length) console.log(`tasks     judged right ${pct(t.right, t.of)}   [said done too early ${t.falseDone}, missed a finished one ${t.missedDone}]`);
   console.log(`model calls: ${calls}`);
   process.exit(failed ? 1 : 0);
 })();
