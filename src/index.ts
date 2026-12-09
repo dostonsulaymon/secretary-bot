@@ -1,15 +1,18 @@
 import "dotenv/config";
 import { Bot } from "grammy";
-import { registerBusinessHandlers, refreshConnections, remindPendingDrafts } from "./handlers/business";
+import { registerBusinessHandlers, refreshConnections, remindPendingDrafts, recoverInbox, inboxWatchdog } from "./handlers/business";
+import { draftWatchdog } from "./handlers/approval";
 import { registerDirectHandlers } from "./handlers/direct";
 import { registerApprovalHandlers } from "./handlers/approval";
 import { registerLearnHandlers } from "./handlers/learn";
 import { registerPanelHandlers } from "./handlers/panel";
-import { registerBookingHandlers } from "./handlers/booking";
+import { registerBookingHandlers, bookingWatchdog } from "./handlers/booking";
+import { registerLeadHandlers } from "./handlers/leads";
 import { kvSet } from "./store/db";
 import { startDailyDigest } from "./handlers/digest";
 import { startCalendarSync } from "./profile/calendar";
 import { reportProviders } from "./ai";
+import { runBootChecks } from "./health";
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 if (!token) {
@@ -34,6 +37,7 @@ registerApprovalHandlers(bot); // Send / Edit / I'll answer buttons on held draf
 registerLearnHandlers(bot); // Save / Skip buttons on learned voice examples
 registerPanelHandlers(bot); // reply-mode buttons from the in-chat Manage Bot bar
 registerBookingHandlers(bot); // meeting-slot buttons (contact) and Confirm / Decline (owner)
+registerLeadHandlers(bot); // "Not a lead" on lead DMs
 
 // Nightly "what did my secretary do today?" report to the owner.
 startDailyDigest(bot);
@@ -70,6 +74,16 @@ async function main(): Promise<void> {
   await refreshConnections(bot.api);
   // Replies that were waiting for approval when the bot stopped are DM'd again.
   await remindPendingDrafts(bot.api);
+  await runBootChecks(bot.api);
+  // Messages that were waiting for an answer when the bot stopped.
+  recoverInbox(bot);
+  // Nobody waits unnoticed: held drafts and unanswered chats are re-raised to the owner.
+  setInterval(() => {
+    draftWatchdog(bot.api)
+      .then(() => inboxWatchdog(bot.api))
+      .then(() => bookingWatchdog(bot.api))
+      .catch((err) => console.error("Watchdog failed:", err));
+  }, 60_000).unref?.();
 
   console.log("Starting Secretary Mode bot…");
   await bot.start({

@@ -1,3 +1,5 @@
+import { kvGet, kvSet } from "../store/db";
+
 /**
  * Schedule awareness: quiet hours in the owner's timezone.
  * QUIET_HOURS="23:00-08:00" (local time, may wrap midnight). Unset/invalid = disabled.
@@ -58,4 +60,56 @@ export function quietHoursContext(): string {
     "Do NOT make plans, promises, bookings, price quotes, or decisions while it's this late.",
     "Match their language and stay warm, but do not start a real conversation.",
   ].join(" ");
+}
+
+// ─── "Busy until…" status (/busy) ────────────────────────────────────────────
+// A real reason ("filming until 6") beats a vague "I'll get back to you". Ends by itself.
+
+
+interface Busy {
+  what: string;
+  until: number;
+}
+
+/** "/busy filming until 18:00" → busy until the next 18:00 (owner-local); no time → 3 hours. */
+export function setBusy(text: string): Busy {
+  const m = text.match(/(?:^|\s)(?:until|till|to|до)\s*(\d{1,2})(?:[:.](\d{2}))?|(\d{1,2})(?:[:.](\d{2}))?\s*(?:gacha|ga qadar)/i);
+  let until = Date.now() + 3 * 3_600_000;
+  if (m) {
+    const h = Number(m[1] ?? m[3]);
+    const min = Number(m[2] ?? m[4] ?? 0);
+    if (h <= 23 && min <= 59) {
+      let diff = h * 60 + min - minutesNow();
+      if (diff <= 0) diff += 24 * 60;
+      until = Date.now() + diff * 60_000;
+    }
+  }
+  const what = text.replace(m?.[0] ?? "", "").replace(/\s+/g, " ").trim() || "busy";
+  const busy = { what, until };
+  kvSet("busy", JSON.stringify(busy));
+  return busy;
+}
+
+export function clearBusy(): void {
+  kvSet("busy", "");
+}
+
+export function currentBusy(): Busy | undefined {
+  const raw = kvGet("busy");
+  if (!raw) return undefined;
+  const b = JSON.parse(raw) as Busy;
+  return b.until > Date.now() ? b : undefined;
+}
+
+export function localTimeLabel(t: number): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: OWNER_TIMEZONE, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(t));
+}
+
+export function busyContext(): string {
+  const b = currentBusy();
+  if (!b) return "";
+  return (
+    `Right now you are busy: ${b.what} (until about ${localTimeLabel(b.until)}). If they want something now, say so naturally ` +
+    `in their language and when you'll be free — don't invent any other reason, and don't promise more than that.`
+  );
 }

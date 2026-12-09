@@ -1,6 +1,8 @@
 import { Bot } from "grammy";
 import { handleOwnerMessage } from "./admin";
 import { consumeOwnerEdit } from "./approval";
+import { consumeOwnerAnswer } from "./business";
+import { consumeSetupAnswer } from "./setup";
 import { handleManageBot } from "./panel";
 
 const OWNER_USER_ID = Number(process.env.OWNER_USER_ID);
@@ -20,7 +22,15 @@ export function registerDirectHandlers(bot: Bot): void {
 
     if (ctx.from?.id === OWNER_USER_ID) {
       const text = ctx.message.text;
-      if (!text || (await handleManageBot(ctx, text)) || (await consumeOwnerEdit(ctx, text))) return;
+      if (
+        !text ||
+        (await handleManageBot(ctx, text)) ||
+        (await consumeOwnerEdit(ctx, text)) ||
+        (await consumeOwnerAnswer(ctx, text)) ||
+        (await consumeSetupAnswer(ctx, text))
+      ) {
+        return;
+      }
       await handleOwnerMessage(ctx, OWNER_USER_ID, text);
       return;
     }

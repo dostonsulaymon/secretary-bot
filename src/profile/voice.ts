@@ -1,18 +1,21 @@
-import { loadJsonFile } from "../store/files";
+import { existsSync, readFileSync, statSync } from "fs";
 import { join } from "path";
+import { writeJsonAtomic } from "../store/files";
 
 /**
- * Voice profile = few-shot examples + light style hints that teach Gemini
- * how the owner actually writes. Loaded once at startup from voice.json
- * (falls back to the committed voice.example.json template).
+ * Voice profile = few-shot examples + light style hints that teach the model
+ * how the owner actually writes. Read from voice.json only — never from
+ * voice.example.json: its invented English lines would be presented to the model
+ * as "how you actually reply". Re-read when the file changes, so /setup and saved
+ * examples apply without a restart.
  */
 
-interface VoiceExample {
+export interface VoiceExample {
   incoming: string;
   reply: string;
 }
 
-interface VoiceStyle {
+export interface VoiceStyle {
   length?: string;
   emoji?: string;
   capitalization?: string;
@@ -24,11 +27,38 @@ interface VoiceProfile {
   examples?: VoiceExample[];
 }
 
+const VOICE_PATH = join(process.cwd(), "voice.json");
+// Cap so a long-running bot doesn't grow the prompt without bound; newest examples win.
+const MAX_VOICE_EXAMPLES = 25;
+let cached: { mtime: number; profile: VoiceProfile } | undefined;
+
 function loadVoiceProfile(): VoiceProfile {
-  return loadJsonFile<VoiceProfile>("voice", {});
+  if (!existsSync(VOICE_PATH)) return {};
+  const mtime = statSync(VOICE_PATH).mtimeMs;
+  if (cached?.mtime === mtime) return cached.profile;
+  let profile: VoiceProfile;
+  try {
+    profile = JSON.parse(readFileSync(VOICE_PATH, "utf8")) as VoiceProfile;
+  } catch (err) {
+    throw new Error(`voice.json exists but is not valid JSON (${(err as Error).message}). Fix it, then restart.`);
+  }
+  cached = { mtime, profile };
+  return profile;
 }
 
-const profile = loadVoiceProfile();
+/** True when real examples of the owner's writing are loaded (for /status and boot checks). */
+export function voiceExampleCount(): number {
+  return loadVoiceProfile().examples?.length ?? 0;
+}
+
+/** Add real exchanges to the general voice (from /setup or a saved hand-written reply). */
+export function addVoiceExamples(examples: VoiceExample[], style?: VoiceStyle): number {
+  const profile = loadVoiceProfile();
+  const merged = [...(profile.examples ?? []), ...examples].slice(-MAX_VOICE_EXAMPLES);
+  writeJsonAtomic("voice", { ...profile, style: { ...profile.style, ...style }, examples: merged });
+  cached = undefined;
+  return merged.length;
+}
 
 function renderStyle(style: VoiceStyle): string | null {
   const lines: string[] = [];
@@ -53,17 +83,13 @@ function renderExamples(examples: VoiceExample[]): string {
   );
 }
 
-/**
- * Compose the final system instruction: base persona + style hints + voice examples.
- * Built once and reused; editing voice.json requires a restart.
- */
+/** Compose the final system instruction: base persona + style hints + voice examples. */
 export function buildSystemPrompt(basePrompt: string): string {
+  const profile = loadVoiceProfile();
   const sections: string[] = [basePrompt.trim()];
 
-  if (profile.style) {
-    const styleBlock = renderStyle(profile.style);
-    if (styleBlock) sections.push(styleBlock);
-  }
+  const styleBlock = profile.style ? renderStyle(profile.style) : null;
+  sections.push(styleBlock ?? "How you write: short, casual texts like a real person on Telegram, usually one or two sentences.");
 
   if (profile.examples?.length) {
     sections.push(renderExamples(profile.examples));

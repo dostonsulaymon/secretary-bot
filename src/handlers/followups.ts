@@ -25,7 +25,8 @@ const lastWords = db.prepare(`
   ORDER BY m.ts DESC
 `);
 
-const NUDGE_INSTRUCTION = `(Not from them: they haven't answered your last message for a few days. Write the short, natural follow-up you'd send now, in the language of the conversation — one or two lines, no guilt-tripping, no "just checking in" cliché. Message only.)`;
+const NUDGE_INSTRUCTION = `(Not from them: they haven't answered your last message for a few days. If the conversation simply ended — thanks, goodbye, nothing left open — output exactly [[NONE]]. Only if something is genuinely pending (a question to them, an offer, a plan to meet, work to agree) write the short, natural follow-up you'd send now, in the language of the conversation — one or two lines, no guilt-tripping, no "just checking in" cliché. Message only.)`;
+const NONE = "[[NONE]]";
 
 export interface Nudge {
   key: string;
@@ -37,6 +38,9 @@ export async function buildNudges(now = Date.now()): Promise<Nudge[]> {
   if (!FOLLOWUP_ENABLED) return [];
   const rows = lastWords.all(now - FOLLOWUP_DAYS * DAY_MS, now - MAX_AGE_DAYS * DAY_MS) as unknown as Array<{ key: string; id: number; ts: number }>;
   const out: Nudge[] = [];
+  // Possible clients first: those silences cost money.
+  const isLead = (key: string) => Boolean(db.prepare("SELECT 1 FROM leads WHERE key = ?").get(key));
+  rows.sort((a, b) => Number(isLead(b.key)) - Number(isLead(a.key)));
   for (const r of rows) {
     if (out.length >= MAX_PER_DIGEST) break;
     if (Number(kvGet(`nudge:${r.key}`)) === r.id) continue;
@@ -45,6 +49,10 @@ export async function buildNudges(now = Date.now()): Promise<Nudge[]> {
     if (getContactMode(chatId, username) === "off") continue;
     try {
       const draft = await generateReply(composeSystemPrompt(chatId, username, { key: r.key }), getHistory(r.key), NUDGE_INSTRUCTION);
+      if (draft.includes(NONE) || !draft.trim()) {
+        kvSet(`nudge:${r.key}`, String(r.id)); // nothing pending — don't ask again for this silence
+        continue;
+      }
       const days = Math.floor((now - r.ts) / DAY_MS);
       out.push({ key: r.key, lastId: r.id, line: `${chatLabel(chatId)} — silent ${days} days. You could send:\n   “${draft}”` });
     } catch (err) {

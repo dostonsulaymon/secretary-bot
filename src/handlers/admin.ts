@@ -16,6 +16,10 @@ import { leadsReport } from "./leads";
 import { APPROVAL_MODE } from "./approval";
 import { tokensToday } from "../ai/anthropic";
 import { db, kvGet } from "../store/db";
+import { healthProblems } from "../health";
+import { startSetup } from "./setup";
+import { clearBusy, currentBusy, localTimeLabel, setBusy } from "../profile/schedule";
+import { listResources, saveResource } from "../profile/resources";
 import { enabledConnections } from "../store/connections";
 import { localDay, readDay } from "../store/activity";
 import { sendChecklist } from "./checklist";
@@ -63,7 +67,18 @@ interface ParsedCommand {
 interface Pending {
   commit: () => string | Promise<string>;
 }
-const pending = new Map<number, Pending>();
+// A confirmation lapses after 10 minutes, so a stray "ok" hours later can never commit a
+// forgotten action (including a reset).
+const PENDING_TTL_MS = 10 * 60_000;
+const pendingMap = new Map<number, Pending & { at: number }>();
+const pending = {
+  get: (id: number): Pending | undefined => {
+    const p = pendingMap.get(id);
+    return p && Date.now() - p.at < PENDING_TTL_MS ? p : undefined;
+  },
+  set: (id: number, p: Pending) => void pendingMap.set(id, { ...p, at: Date.now() }),
+  delete: (id: number) => void pendingMap.delete(id),
+};
 
 const PARSER_PROMPT = `You parse the bot owner's instruction for managing their personal secretary bot.
 Return ONLY a JSON object with keys:
@@ -179,6 +194,7 @@ function statusText(): string {
     `• Approval mode: ${APPROVAL_MODE} · drafts waiting on you: ${pending}`,
     `• Today: ${count("in")} in · ${count("out")} sent · ${count("held")} held · ${count("skipped")} left unanswered · ${count("fail")} failed`,
     `• Claude today: ${t.calls} calls, ${t.in.toLocaleString("en")} in / ${t.out.toLocaleString("en")} out tokens`,
+    ...healthProblems().map((p) => `• ⚠️ ${p}`),
   ].join("\n");
 }
 
@@ -195,6 +211,31 @@ export async function handleOwnerMessage(ctx: Context, ownerId: number, text: st
   }
   if (/^\/leads\b/i.test(text.trim())) {
     await ctx.reply(leadsReport());
+    return;
+  }
+  if (/^\/setup\b/i.test(text.trim())) {
+    await startSetup(ctx);
+    return;
+  }
+  if (/^\/free\b/i.test(text.trim())) {
+    clearBusy();
+    await ctx.reply("👍 Back to normal — no busy status.");
+    return;
+  }
+  const busy = text.trim().match(/^\/busy\b\s*(.*)$/is);
+  if (busy) {
+    if (!busy[1]) {
+      const b = currentBusy();
+      await ctx.reply(b ? `Busy: ${b.what} until ${localTimeLabel(b.until)}. /free ends it.` : 'Usage: /busy filming until 18:00 — replies will say so until then. /free ends it.');
+      return;
+    }
+    const b = setBusy(busy[1]);
+    await ctx.reply(`⏳ Got it — replies will say you're busy (${b.what}) until ${localTimeLabel(b.until)}. /free ends it early.`);
+    return;
+  }
+  const link = text.trim().match(/^\/link\b\s*(.*)$/is);
+  if (link) {
+    await ctx.reply(handleLink(link[1] ?? ""));
     return;
   }
   // Slash commands are handled directly — no need to spend a Gemini call parsing them.
@@ -517,6 +558,31 @@ async function handleContact(ctx: Context, ownerId: number, cmd: ParsedCommand):
   }
 }
 
+/**
+ * /link <title> <url> [prefill: <first message>] — a link the bot may share, and (with a
+ * prefill) the text of a Telegram chat link for it, so new chats are traced to that video.
+ */
+function handleLink(args: string): string {
+  const m = args.match(/^(.+?)\s+(https?:\/\/\S+)(?:\s+prefill:\s*(.+))?$/is);
+  if (!m) {
+    const list = listResources();
+    return (
+      (list.length
+        ? `🔗 Links I may share:\n${list.map((r) => `• ${r.title}: ${r.url}${r.prefill ? `\n   chat-link text: «${r.prefill}»` : ""}`).join("\n")}\n\n`
+        : "No links yet.\n\n") +
+      "Add one: /link video04 https://youtu.be/xyz prefill: Salom! Video04 ni ko'rdim"
+    );
+  }
+  const [, title, url, prefill] = m;
+  saveResource({ title: title!.trim(), url: url!.trim(), ...(prefill ? { prefill: prefill.trim() } : {}) });
+  return (
+    `✅ Saved «${title!.trim()}» — I may share ${url!.trim()} from now on.` +
+    (prefill
+      ? `\n\nNow create the matching chat link: Telegram → Settings → Business → Links to Chat → new link, message:\n«${prefill.trim()}»\nPut that link under the video. Chats that start with it are counted for «${title!.trim()}».`
+      : "")
+  );
+}
+
 function helpText(): string {
   return [
     "I'm Donna — I manage your contacts and the facts I know about you. Just tell me in plain words:",
@@ -531,7 +597,11 @@ function helpText(): string {
     '  (or tap 🤖 → Manage Bot inside any chat)',
     "",
     "🧲 Leads — /leads shows people asking about work, with task / volume / budget / deadline",
-    "🩺 /status — is it running, drafts waiting, today's counts and Claude usage",
+    "🩺 /status — is it running, drafts waiting, today's counts, Claude usage and any problems",
+    "🧑‍🏫 /setup — 13 quick questions that teach me your work and how you text",
+    "⏳ /busy filming until 18:00 — replies say so until then · /free ends it",
+    "🔗 /link — links I may share; /link video04 <url> prefill: <text> traces chats to a video",
+    "❓ When someone asks what I don't know, I ask you — reply to my message and I draft the answer",
     "",
     "📇 Facts about you",
     '• Add a fact — "add a fact: I don\'t work weekends"',

@@ -91,10 +91,24 @@ function renderContact(c: Contact): string {
  * Per-message contact context for the prompt: lookup by chat_id, then @username,
  * then the default. Returns "" if nothing applies.
  */
+/**
+ * A person can have two entries: one under @username (from the owner's words) and one
+ * under the numeric chat id (from the in-chat Manage Bot buttons). Merge them, id entry
+ * on top, so setting a reply mode never hides the tone, notes and examples.
+ */
+function findContact(chatId: number, username?: string): Contact | undefined {
+  const byId = contacts[String(chatId)];
+  const byName = username ? contacts["@" + username.toLowerCase()] : undefined;
+  if (!byId || !byName) return byId ?? byName;
+  return {
+    ...byName,
+    ...Object.fromEntries(Object.entries(byId).filter(([, v]) => v !== undefined && v !== "")),
+    examples: [...(byName.examples ?? []), ...(byId.examples ?? [])],
+  } as Contact;
+}
+
 export function getContactContext(chatId: number, username?: string): string {
-  const contact =
-    contacts[String(chatId)] ??
-    (username ? contacts["@" + username.toLowerCase()] : undefined);
+  const contact = findContact(chatId, username);
 
   if (contact) return renderContact(contact);
   if (defaults?.tone) {
@@ -104,12 +118,11 @@ export function getContactContext(chatId: number, username?: string): string {
 }
 
 export function isSavedContact(chatId: number, username?: string): boolean {
-  return Boolean(contacts[String(chatId)] ?? (username ? contacts["@" + username.toLowerCase()] : undefined));
+  return Boolean(findContact(chatId, username));
 }
 
 export function getContactMode(chatId: number, username?: string): ContactMode {
-  const c = contacts[String(chatId)] ?? (username ? contacts["@" + username.toLowerCase()] : undefined);
-  return c?.mode ?? DEFAULT_MODE;
+  return findContact(chatId, username)?.mode ?? DEFAULT_MODE;
 }
 
 /** Set a chat's mode, keyed by its numeric id (what the in-chat Manage Bot button gives us). */

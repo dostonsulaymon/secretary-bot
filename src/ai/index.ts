@@ -65,6 +65,11 @@ export function generateJson(systemPrompt: string, userMessage: string): Promise
   return backends[ADMIN_PROVIDER].generateJson(systemPrompt, userMessage);
 }
 
+/** JSON from the strong (chat) model, for judgements that guard what real people read. */
+export function generateJsonStrong(systemPrompt: string, userMessage: string): Promise<string> {
+  return backends[CHAT_PROVIDER].generateJson(systemPrompt, userMessage);
+}
+
 export function transcribeAudio(base64Audio: string, mimeType: string): Promise<string> {
   if (TRANSCRIBE_PROVIDER === "whisper") return whisper.transcribeAudio(base64Audio, mimeType);
   if (TRANSCRIBE_PROVIDER === "ollama") return ollama.transcribeAudio();
@@ -76,6 +81,15 @@ export function transcribeAudio(base64Audio: string, mimeType: string): Promise<
  * Called once at startup so misconfiguration surfaces at boot rather than the first
  * time a stranger messages the owner.
  */
+/** Problems that make a whole kind of message fail, for the boot check and /status. */
+export async function providerProblems(): Promise<string[]> {
+  const out: string[] = [];
+  if (TRANSCRIBE_PROVIDER === "ollama") out.push("voice notes can't be transcribed (AI_PROVIDER_TRANSCRIBE=ollama)");
+  if (TRANSCRIBE_PROVIDER === "gemini" && !process.env.GEMINI_API_KEY) out.push("voice notes: Gemini selected but GEMINI_API_KEY is empty");
+  if (TRANSCRIBE_PROVIDER === "whisper" && !(await whisper.checkReachable())) out.push("voice notes: the whisper server is not reachable");
+  return out;
+}
+
 export async function reportProviders(): Promise<void> {
   console.log(
     `AI providers — chat: ${CHAT_PROVIDER}, admin: ${ADMIN_PROVIDER}, transcribe: ${TRANSCRIBE_PROVIDER}`,

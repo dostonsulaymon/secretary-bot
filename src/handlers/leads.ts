@@ -1,4 +1,4 @@
-import type { Api } from "grammy";
+import { InlineKeyboard, type Api, type Bot } from "grammy";
 import { chatSource } from "../profile/resources";
 import { generateJson } from "../ai";
 import { chatLabel, db, kvGet, kvSet } from "../store/db";
@@ -61,6 +61,7 @@ interface LeadRow {
   summary: string | null;
   status: "open" | "qualified";
   created_at: number;
+  updated_at?: number;
 }
 
 const getLead = db.prepare("SELECT * FROM leads WHERE key = ?");
@@ -76,6 +77,22 @@ function lead(key: string): LeadRow | undefined {
   return getLead.get(key) as unknown as LeadRow | undefined;
 }
 
+// A lead closes — and the bot stops steering the chat towards budget and deadline — when
+// the owner taps "Not a lead", after two "not a lead" checks in a row, or after 14 quiet days.
+const LEAD_IDLE_MS = 14 * 86_400_000;
+const MAX_LEAD_PROMPTS = 6; // after this many replies asking, stop pushing for details
+
+function closedReason(l: LeadRow & { updated_at?: number }): string | undefined {
+  const closed = kvGet(`leadclosed:${l.key}`);
+  if (closed) return closed;
+  if (l.updated_at && Date.now() - l.updated_at > LEAD_IDLE_MS) return "quiet for 14 days";
+  return undefined;
+}
+
+function closeLead(key: string, reason: string): void {
+  kvSet(`leadclosed:${key}`, reason);
+}
+
 function missing(l: LeadRow): Field[] {
   return FIELDS.filter((f) => !l[f]);
 }
@@ -84,8 +101,10 @@ function missing(l: LeadRow): Field[] {
 export function leadContext(key: string): string {
   if (!LEADS_ENABLED) return "";
   const l = lead(key);
-  if (!l || l.status !== "open") return "";
-  const todo = missing(l).map((f) => FIELD_WORDS[f]);
+  if (!l || l.status !== "open" || closedReason(l)) return "";
+  const asked = Number(kvGet(`leadask:${key}`) ?? 0);
+  kvSet(`leadask:${key}`, String(asked + 1));
+  const todo = asked < MAX_LEAD_PROMPTS ? missing(l).map((f) => FIELD_WORDS[f]) : [];
   return (
     `This person may become a client for my ${LEAD_TOPIC}. ` +
     (todo.length
@@ -106,7 +125,12 @@ function card(l: LeadRow): string {
 export function leadsReport(): string {
   const rows = recentLeads.all() as unknown as LeadRow[];
   if (!rows.length) return "No leads yet.";
-  return rows.map((l) => `${l.status === "qualified" ? "✅" : "🧲"} ${card(l)}`).join("\n\n");
+  return rows
+    .map((l) => {
+      const closed = closedReason(l);
+      return closed ? `✖️ ${card(l)}\n  Closed: ${closed}` : `${l.status === "qualified" ? "✅" : "🧲"} ${card(l)}`;
+    })
+    .join("\n\n");
 }
 
 function str(v: unknown): string | null {
@@ -119,7 +143,7 @@ const running = new Set<string>();
 export async function maybeUpdateLead(api: Api, key: string, chatId: number): Promise<void> {
   if (!LEADS_ENABLED || running.has(key)) return;
   const prev = lead(key);
-  if (prev?.status === "qualified") return;
+  if (prev?.status === "qualified" || (prev && closedReason(prev))) return;
   const negatives = Number(kvGet(`leadneg:${key}`) ?? 0);
   if (!prev && negatives >= MAX_NEGATIVE_CHECKS) return;
 
@@ -136,6 +160,13 @@ export async function maybeUpdateLead(api: Api, key: string, chatId: number): Pr
       kvSet(`leadneg:${key}`, String(negatives + 1));
       return;
     }
+    if (parsed.is_lead !== true && prev) {
+      const misses = Number(kvGet(`leadmiss:${key}`) ?? 0) + 1;
+      kvSet(`leadmiss:${key}`, String(misses));
+      if (misses >= 2) closeLead(key, "the chat stopped looking like a client");
+      return;
+    }
+    kvSet(`leadmiss:${key}`, "0");
 
     const now = Date.now();
     const next: LeadRow = {
@@ -153,14 +184,28 @@ export async function maybeUpdateLead(api: Api, key: string, chatId: number): Pr
     putLead.run(key, chatId, next.task, next.volume, next.budget, next.deadline, next.summary, next.status, next.created_at, now);
 
     if (!Number.isFinite(OWNER_USER_ID)) return;
+    const dismiss = { reply_markup: new InlineKeyboard().text("✖️ Not a lead", `ld:close:${key}`) };
     if (next.status === "qualified") {
-      await api.sendMessage(OWNER_USER_ID, `✅ Lead ready — all four details are in:\n\n${card(next)}`);
+      await api.sendMessage(OWNER_USER_ID, `✅ Lead ready — all four details are in:\n\n${card(next)}`, dismiss);
     } else if (!prev) {
-      await api.sendMessage(OWNER_USER_ID, `🧲 Possible client:\n\n${card(next)}\n\nI'll find out the rest as we talk.`, { disable_notification: true });
+      await api.sendMessage(OWNER_USER_ID, `🧲 Possible client:\n\n${card(next)}\n\nI'll find out the rest as we talk.`, {
+        disable_notification: true,
+        ...dismiss,
+      });
     }
   } catch (err) {
     console.warn(`Lead check failed for ${key}: ${(err as Error).message}`);
   } finally {
     running.delete(key);
   }
+}
+
+/** "Not a lead" button on lead DMs. */
+export function registerLeadHandlers(bot: Bot): void {
+  bot.callbackQuery(/^ld:close:(.+)$/, async (ctx) => {
+    if (ctx.from.id !== OWNER_USER_ID) return void (await ctx.answerCallbackQuery());
+    closeLead((ctx.match as RegExpMatchArray)[1]!, "you marked it not a lead");
+    await ctx.answerCallbackQuery({ text: "Closed — I'll stop treating them as a client." });
+    await ctx.editMessageReplyMarkup().catch(() => undefined);
+  });
 }

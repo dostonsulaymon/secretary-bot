@@ -76,6 +76,19 @@ db.exec(`
   );
 `);
 
+// Columns added after the first release: ALTER is a no-op error once they exist.
+for (const ddl of [
+  "ALTER TABLE drafts ADD COLUMN original_reply TEXT", // the model's draft, kept when the owner rewrites it
+  "ALTER TABLE drafts ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0", // watchdog reminders sent
+  "ALTER TABLE drafts ADD COLUMN notified INTEGER NOT NULL DEFAULT 0", // the owner DM actually arrived
+]) {
+  try {
+    db.exec(ddl);
+  } catch {
+    // column already there
+  }
+}
+
 const getKv = db.prepare("SELECT v FROM kv WHERE k = ?");
 const putKv = db.prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v");
 

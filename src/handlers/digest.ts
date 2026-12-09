@@ -6,6 +6,7 @@ import { kvGet, kvSet } from "../store/db";
 import { buildNudges, markNudged } from "./followups";
 import { isSavedContact } from "../profile/contacts";
 import { chatSource } from "../profile/resources";
+import { waitingSummary } from "./business";
 
 /**
  * Nightly digest: once a day at DIGEST_HOUR (owner's timezone), DM the owner a
@@ -127,10 +128,17 @@ export async function sendDailyReport(bot: Bot): Promise<void> {
   if (!Number.isFinite(OWNER_USER_ID)) return;
 
   const day = localDay();
-  const entries = readDay(day);
+  // Everything since the last digest (so 21:00–24:00 isn't lost between two reports), or
+  // since this morning on the first run.
+  const since = Number(kvGet("digest_last_at") ?? 0) || new Date(`${day}T00:00:00`).getTime();
+  const entries = [...readDay(localDay(new Date(Date.now() - 86_400_000))), ...readDay(day)].filter(
+    (e) => new Date(e.ts).getTime() > since,
+  );
   const nudges = await buildNudges();
+  const waiting = waitingSummary();
   const weekly = weekdayFmt.format(new Date()) === "Sun" ? await weeklyBlock() : null;
-  if (!entries.length && !nudges.length && !weekly) return; // quiet day, nothing pending — no spam
+  kvSet("digest_last_at", String(Date.now()));
+  if (!entries.length && !nudges.length && !waiting.length && !weekly) return; // quiet day, nothing pending — no spam
 
   const chats = new Set(entries.map((e) => e.chatId));
   const people = [
@@ -143,12 +151,16 @@ export async function sendDailyReport(bot: Bot): Promise<void> {
   const commitments = asList(extraction?.commitments);
   const followups = asList(extraction?.followups);
 
+  const held = entries.filter((e) => e.dir === "held").length;
+  const skipped = entries.filter((e) => e.dir === "skipped").length;
   const lines = [
     `📊 Secretary report — ${day} (${OWNER_TIMEZONE})`,
+    waiting.length ? `• ⏳ Still waiting on you:\n${waiting.map((w) => `   - ${w}`).join("\n")}` : null,
     entries.length
       ? `• ${chats.size} chat(s) · ${entries.filter((e) => e.dir === "in").length} in / ${entries.filter((e) => e.dir === "out").length} out`
       : "• Quiet day.",
     people.length ? `• People: ${people.slice(0, 8).join(", ")}${people.length > 8 ? ` +${people.length - 8} more` : ""}` : null,
+    held || skipped ? `• 📝 ${held} held for your OK · 🤐 ${skipped} left unanswered on purpose (thanks/ok)` : null,
     fails ? `• ⚠️ ${fails} failed reply(ies)` : null,
     takeovers ? `• 🙋 You took over ${takeovers} time(s)` : null,
     commitments.length ? `• 💬 Commitments made:\n${commitments.map((c) => `   - ${c}`).join("\n")}` : null,
@@ -173,7 +185,8 @@ export function startDailyDigest(bot: Bot): void {
   const timer = setInterval(() => {
     const day = localDay();
     // Persisted, so a restart during DIGEST_HOUR can't send the digest twice.
-    if (currentLocalHour() === DIGEST_HOUR && kvGet("digest_last_day") !== day) {
+    // ">=" so a bot that was down at DIGEST_HOUR still sends that day's report.
+    if (currentLocalHour() >= DIGEST_HOUR && kvGet("digest_last_day") !== day) {
       kvSet("digest_last_day", day); // set first so a slow report can't double-fire
       // Detached and outside grammY's error boundary: an unhandled rejection here
       // would kill the process (and pm2 would restart it into the same failure).
