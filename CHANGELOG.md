@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `scripts/eval-judges.ts` + `evals/judges.json` — real-model accuracy check for the urgency and promise judgements.
 
 ### Changed
+- Claude JSON calls accept a reply that reasons in prose before the object (Sonnet 5.5 does this); the object the reply ends with is used.
 - README rewritten: what the bot does and what it will not do, a safe first try, privacy and disclosure sections, an illustration and a flow diagram; claims the code can't guarantee were removed and stale setup steps fixed.
 - In quiet hours every DM to the owner is silent except an urgent draft; urgency is judged before the night gap and for replies held by a fixed rule.
 - Each bubble of a burst counts toward the per-chat cap; the Send button no longer blocks other updates while a burst is typed.

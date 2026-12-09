@@ -258,7 +258,7 @@ All configuration lives in `.env` (see [`.env.example`](.env.example)):
 | `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` | one of them, unless fully local | Key for the provider you route to |
 | `AI_PROVIDER` | — | `gemini` (default), `anthropic` or `ollama`. Sets all three jobs at once; with `anthropic`, voice notes stay on Gemini |
 | `AI_PROVIDER_CHAT` / `_ADMIN` / `_TRANSCRIBE` | — | Override the provider per job. See [Model providers](#model-providers) |
-| `CLAUDE_MODEL` | — | Default `claude-opus-5-5` |
+| `CLAUDE_MODEL` | — | Default `claude-opus-5-5`. `claude-sonnet-5-5` passed the same reply and judgement tests in Uzbek and Russian at a lower price and is what the author runs; `claude-haiku-5-5` did not (it invented facts and wrote broken Uzbek) |
 | `GEMINI_MODEL` | — | Default `gemini-3.8-flash` |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | — | Default `http://localhost:11434` / `mistral-nemo:12b` |
 | `OLLAMA_NUM_CTX` / `OLLAMA_KEEP_ALIVE` | — | Default `8192` / `30m` |

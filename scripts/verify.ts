@@ -756,6 +756,13 @@ const exportFile = {
   await promises.notePromises(k216, 216, "apostrophe-case kim jo'natadi?", "o'zim jo'nataman");
   check("DJ a promise survives a different apostrophe in the quote", promises.openPromises(k216).length === 1, JSON.stringify(promises.openPromises(k216)));
 
+  // DK. a model that thinks aloud before its JSON is still understood
+  const { extractJsonObject } = await import("../src/ai/anthropic");
+  const aloud = 'Today is Wednesday, and they wrote {"risky": false}, so it resolves to Friday. {"new":[{"what":"send it","due":"2026-12-11"}],"done":[]}';
+  check("DK the object the reply ends with is taken, not one quoted in the prose", extractJsonObject(aloud) === '{"new":[{"what":"send it","due":"2026-12-11"}],"done":[]}', extractJsonObject(aloud));
+  check("DK plain and fenced JSON pass through", extractJsonObject('{"a":1}') === '{"a":1}' && extractJsonObject('```json\n{"a":1}\n```') === '{"a":1}');
+  check("DK no object: left as it is (callers fail closed)", extractJsonObject("I cannot judge this") === "I cannot judge this");
+
   // DI. tasks handed over once: carried in the prompt, judged on each message, reported
   const tasks = await import("../src/handlers/tasks");
   const k208 = sessionKey("BC", 208);

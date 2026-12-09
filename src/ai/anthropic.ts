@@ -95,7 +95,33 @@ export async function generateReply(
   return text;
 }
 
+/**
+ * Some models think aloud before the object ("Today is Wednesday, so … {…}") even when
+ * told not to. The callers JSON.parse what they get, and the risk check holds a reply it
+ * can't parse, so the object is cut out here: the one the reply ends with. Anything
+ * quoted earlier in the prose (a contact's text can contain braces) is skipped, because
+ * a slice from there to the end is not valid JSON.
+ */
+export function extractJsonObject(text: string): string {
+  const t = text.trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  const end = t.lastIndexOf("}");
+  for (let start = t.indexOf("{"); start !== -1 && start < end; start = t.indexOf("{", start + 1)) {
+    const candidate = t.slice(start, end + 1);
+    try {
+      JSON.parse(candidate);
+      return candidate;
+    } catch {
+      // not the start of the object; try the next brace
+    }
+  }
+  return t;
+}
+
 export async function generateJson(systemPrompt: string, userMessage: string): Promise<string> {
+  return extractJsonObject(await askJson(systemPrompt, userMessage));
+}
+
+function askJson(systemPrompt: string, userMessage: string): Promise<string> {
   return ask(`${systemPrompt}\n\nRespond with the JSON object only — no prose, no code fences.`, [
     { role: "user", content: userMessage },
   ], 2048);
