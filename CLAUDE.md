@@ -135,6 +135,8 @@ The split isn't hypothetical — it was measured on a 12GB RTX 3080 Ti. Local 12
 - **Prompt composition lives in `composeSystemPrompt()`** (exported from `business.ts`) so `scripts/dry-run.ts` exercises the real production prompt rather than a drifting copy. Keep them from diverging — the harness is worthless if it tests a different prompt.
 - **`withRetry`/`sanitizeReply` moved to `src/ai/shared.ts`.** Its retry regex also matches Ollama's cold-load failures (`EOF`, `fetch failed`).
 - Voice replies (TTS) are not implemented — replies to voice notes and media go out as text.
+- `inventedNumbers()` in `approval.ts` holds any draft with a number the contact didn't write and `facts.json` doesn't hold, before the model classifier runs — the hard backstop for `risky` mode.
+- `is_from_offline` (Telegram greeting/away/scheduled messages) is skipped: not a takeover, not learned.
 - Admin "forget X" removes one match immediately; several matches need a yes. `isAffirmative()` needs the whole message to be the yes ("ok thanks" doesn't commit).
 - Bulk-delete code exists and is deliberately gated (`clearContacts`, `clearKnowledge`, `handleClear`) — don't add more without the owner's explicit approval.
 - Long polling means **one instance per token** — running two concurrently conflicts.

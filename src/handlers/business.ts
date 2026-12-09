@@ -10,7 +10,7 @@ import { memoryContext, maybeSummarize } from "../profile/memory";
 import { calendarContext } from "../profile/calendar";
 import { APPROVAL_MODE, checkRisk, requestApproval, configureApproval, remindPendingDrafts } from "./approval";
 import { recordOwnerReply } from "./learn";
-import { rememberChat } from "../store/db";
+import { chatLabel, rememberChat } from "../store/db";
 import { leadContext, maybeUpdateLead } from "./leads";
 import { reportChecklistTicks } from "./checklist";
 import { extractSlots, slotKeyboard, slotsDirective, slotsSummary } from "./booking";
@@ -482,7 +482,7 @@ async function processBufferedReply(bot: Bot, job: ReplyJob): Promise<void> {
     if (verdict.risky) {
       await requestApproval(api, {
         chatKey: key,
-        label: username ? `@${username}` : `chat ${chatId}`,
+        label: chatLabel(chatId),
         incoming: text,
         reply,
         reason: [verdict.reason, offered.slots ? slotsSummary(offered.slots) : ""].filter(Boolean).join(" · "),
@@ -704,6 +704,10 @@ export function registerBusinessHandlers(bot: Bot): void {
 
     // Never reply to the owner's own outgoing messages (before any transcription work).
     // Instead, treat them as a takeover signal: the human is answering this chat now.
+    // Telegram's own greeting / away / scheduled messages arrive as the owner's, flagged
+    // is_from_offline. They are not him answering: no takeover, no learning.
+    if (msg.is_from_offline) return;
+
     if (isOwner) {
       const them = handleOwnerTakeover(key);
       logActivity("takeover", chatId, msg.text ?? "", msg.from?.username);
@@ -781,7 +785,8 @@ export function registerBusinessHandlers(bot: Bot): void {
   bot.on("edited_business_message", (ctx) => {
     const msg = ctx.update.edited_business_message;
     if (!msg?.business_connection_id || !msg.text) return;
-    if (msg.from?.id === OWNER_USER_ID) return;
+    const ownerId = getConnection(msg.business_connection_id)?.userChatId;
+    if (msg.from?.id === OWNER_USER_ID || msg.from?.id === ownerId || msg.sender_business_bot) return;
     const key = sessionKey(msg.business_connection_id, msg.chat.id);
 
     const entry = pendingReplies.get(key);
